@@ -585,12 +585,26 @@ def cmd_build(a):
         all_mapped.append(mp)
     selxyz = sel.GetConformer().GetPositions() / 10.0
     selpos, selmapped = bead_positions(des, weights, selxyz)
+    # virtual sites against the centres of their own atoms, on the geometry stage 4 fitted them on (the OPLS ensemble,
+    # bonded/ensemble_beads.npz); mean over the frames (user decision 2026-11-28; the conformer minima are another
+    # force field's geometry and are used only when an old stage-4 record has no ensemble)
     vs_disc = []
-    for vs in des.get('virtual_sites', []):
-        s = vs['site'] - 1
-        d = [float(np.linalg.norm(p[s] - mp[s])) for p, mp in zip(all_pos, all_mapped)]
-        vs_disc.append({'site': vs['site'], 'max_nm': round(max(d), 4), 'mean_nm': round(float(np.mean(d)), 4),
-                        'selected_nm': round(float(np.linalg.norm(selpos[s] - selmapped[s])), 4)})
+    if des.get('virtual_sites'):
+        ens_file = md / 'bonded/ensemble_beads.npz'
+        if ens_file.exists():
+            frames, geometry = np.load(ens_file)['bead_xyz_nm'].astype(float), 'stage-4 ensemble (OPLS), bonded/ensemble_beads.npz'
+        else:
+            frames, geometry = np.array(all_mapped), 'conformer minima (input/conformers.sdf); no stage-4 ensemble saved'
+        for vs in des['virtual_sites']:
+            s, cons = vs['site'] - 1, [c - 1 for c in vs['constructing']]
+            if vs['construction'] == 'virtual_sitesn_cog':
+                built = frames[:, cons].mean(1)
+            else:
+                j, k, l = cons
+                built = frames[:, j] + vs['a'] * (frames[:, k] - frames[:, j]) + vs['b'] * (frames[:, l] - frames[:, j])
+            d = np.linalg.norm(built - frames[:, s], axis=1)
+            vs_disc.append({'site': vs['site'], 'mean_nm': round(float(d.mean()), 4), 'max_nm': round(float(d.max()), 4),
+                            'n_frames': len(frames), 'geometry': geometry})
     # --- masses
     # computed, never taken from design.json: the stage-4 record, or the same rule if it predates it
     if 'masses' in bonded:
@@ -656,8 +670,8 @@ def cmd_build(a):
     chk('no_dihedral_spanning_an_angle_with_theta0_above_160deg (SI C4 p.46)', not near180, near180)
     k_low = [t['term_id'] for t in bonded['terms'] if t['section'] == 'bonds' and t['parameters'][1]['value'] < 700]
     chk('bond_k_not_below_700 (Souza SI C3 p.44)', not k_low, k_low)
-    vs_ok = all(d['max_nm'] < 0.05 for d in vs_disc)
-    chk('virtual_site_vs_mapped_discrepancy_below_0.05nm', vs_ok, vs_disc)
+    vs_ok = all(d['mean_nm'] < 0.05 for d in vs_disc)
+    chk('virtual_site_vs_mapped_mean_distance_below_0.05nm', vs_ok, vs_disc)
     # graph connectivity of the CG model (bonds+constraints+vs)
     adj = {i: set() for i in range(1, nb + 1)}
     for t in bonded['terms']:

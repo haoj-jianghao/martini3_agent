@@ -487,14 +487,16 @@ def cmd_match(a):
 
 
 def ranked_candidates(md, mol, top=25):
-    """Projected partitions (core/partition.py), ranked: complete and within the rules, exact precedents, SASA band
-    (core/sasa_check.partition_sasa on the stage-4 ensemble), closest analogue. Returns (projections, candidates)."""
-    from . import sasa_check
+    """Projected partitions (core/partition.py), ranked: complete and within the rules, exact precedents, how well
+    the rigid groups build with virtual sites (core/vsites.py), SASA band (core/sasa_check.partition_sasa on the
+    stage-4 ensemble), closest analogue. Returns (projections, candidates)."""
+    from . import sasa_check, vsites
     projs = P.projections(mol, refs(), top=top)
     if not projs:
         return projs, []
     return projs, P.assemble(mol, projs, precedents=precedents, similarity=similarity_to(mol),
-                             sasa=lambda parts, sizes: sasa_check.partition_sasa(md, parts, sizes=sizes))
+                             sasa=lambda parts, sizes: sasa_check.partition_sasa(md, parts, sizes=sizes),
+                             vsites=lambda parts: vsites.plans(md, parts))
 
 
 def similarity_to(mol):
@@ -549,6 +551,22 @@ def family_text(c):
             f"variant in family {c['family']} (within {F.CUTOFF} bead edits of its leader)")
 
 
+def vsite_text(c):
+    """The virtual sites a partition's rigid groups need (core/vsites.py), for the output."""
+    v = c.get('vsites')
+    if not v:
+        return 'virtual sites not checked'
+    if 'error' in v:
+        return f"virtual sites not checked ({v['error']})"
+    if v['band'] == 'none':
+        return 'no virtual site needed'
+    worst = f"worst site {v['worst_nm']:.3f} nm" if v['worst_nm'] is not None else 'no hinge of four real beads left'
+    return (f"{len(v['sites'])} virtual site(s)"
+            + (f", interior bead(s) {', '.join('B%d' % i for i in v['interior'])}" if v['interior'] else '')
+            + ('; NO interior bead in a fused ring system' if v['no_interior'] else '')
+            + f"; {worst} from the centre of its atoms, mean over the stage-4 ensemble ({v['band']}; limit 0.05)")
+
+
 def sasa_text(c):
     s = c.get('sasa')
     if not s:
@@ -569,7 +587,11 @@ def cmd_propose(a):
     t1 = [r for r in C.method_evidence() if r['id'].startswith('MEV:alessandri:T1:')]
     print(f'Partitions projected from reference models (atoms are this molecule\'s ids; "same" = the bead holds the same '
           f'fragment as its source bead, "context" = same atoms, other bonds out of the bead). Ranked: complete and within '
-          f'the mapping rules, then fewest beads without an exact precedent, then the SASA band (mapped vs atomistic '
+          f'the mapping rules, then fewest beads without an exact precedent, then how the rigid ring groups build with '
+          f'virtual sites (a group above four beads keeps four real beads; the bead at the centre of a fused ring '
+          f'system is a virtual site, and a partition without one ranks lower; then the worst site\'s mean distance '
+          f'from the centre of its atoms: below 0.025 nm, below the 0.05 nm limit, or above it), then the SASA band '
+          f'(mapped vs atomistic '
           f'surface on the stage-4 ensemble; pass within 5%, review to 10%, flag above), then the closest analogue. '
           f'Partitions that differ from a better-ranked one by at most {F.CUTOFF} bead edits (a merge or split of two '
           f'beads, a re-pairing of ring atoms) form one family with it. Shown: the best-ranked complete partition '
@@ -584,7 +606,7 @@ def cmd_propose(a):
     for k, c in enumerate(shown):
         state = 'complete' if c['complete'] else f"incomplete, uncovered {P._ids(c['uncovered'])}"
         fam = family_text(c)
-        print(f"\nP{k + 1} ({state}{'; ' + fam if fam else ''}; {sasa_text(c)}; started from {c['seed']}, "
+        print(f"\nP{k + 1} ({state}{'; ' + fam if fam else ''}; {vsite_text(c)}; {sasa_text(c)}; started from {c['seed']}, "
               f"similarity {c['seed_similarity']:.2f})"
               f"{'  ISSUES: ' + '; '.join(c['issues']) if c['issues'] else ''}")
         print(f"  beads={P.spec([b['members'] for b in c['beads']])}")
@@ -693,13 +715,16 @@ def record_supplied(des, picked):
                          for j, b in enumerate(c['beads'])],
                'summary': f"projected partition {P.spec([b['members'] for b in c['beads']])} (started from {c['seed']}; "
                           f"{family_text(c)})",
-               'pros': [f"{exact} of {len(c['beads'])} beads hold exactly the fragment of an indexed bead", sasa_text(c)],
+               'pros': [f"{exact} of {len(c['beads'])} beads hold exactly the fragment of an indexed bead", vsite_text(c), sasa_text(c)],
                'family': c.get('family'), 'family_leader': c.get('family_leader'),
                'cons': ([f"{len(c['beads']) - exact} bead(s) without an exact precedent"] if exact < len(c['beads']) else []),
-               'sources': srcs, 'sasa': c.get('sasa')}
+               'sources': srcs, 'sasa': c.get('sasa'),
+               'virtual_sites': (c.get('vsites') or {}).get('sites', []),
+               'virtual_site_check': {k: v for k, v in (c.get('vsites') or {}).items() if k != 'sites'}}
         des['mapping_candidates'] = [x for x in des['mapping_candidates'] if x['id'] != rec['id']] + [rec]
     top = ok[0]
     des['chosen_candidate'] = des['pipeline_choice'] = 'P1'
+    des['virtual_sites'] = [dict(v) for v in (top.get('vsites') or {}).get('sites', [])]
     n_fam = sum(c['family_leader'] for c in ok)
     des['selection_rationale'] = (f"chosen by the pipeline: the best-ranked projected partition (complete, within the mapping "
                                   f"rules, {sum(b['same_fragment'] for b in top['beads'])} of {len(top['beads'])} beads with "
@@ -916,6 +941,9 @@ def cmd_choose(a):
             f'(at least 40 characters)')
     des['chosen_candidate'] = a.candidate
     des['selection_rationale'] = a.rationale
+    cand = next(c for c in des['mapping_candidates'] if c['id'] == a.candidate)
+    if 'virtual_sites' in cand:   # a supplied partition carries the sites the pipeline's hinge search chose
+        des['virtual_sites'] = [dict(v) for v in cand['virtual_sites']]
     save(md, des, 'choose', vars(a))
     print('ok')
 

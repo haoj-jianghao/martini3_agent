@@ -150,7 +150,10 @@ def bead_masses(types, virtual_sites, groups):
 
 
 def rigid_groups(mol_h, M, is_virtual):
-    """Lists of real beads in one rigid group, with the real+virtual members, merged over shared beads."""
+    """Lists of real beads in one rigid group, with the real+virtual members, merged over shared beads.
+    Only aromatic or all-sp2 rings form rigid groups (and so may need virtual sites). Other rings, even rigid ones,
+    are left to the bonded network: a steroid core keeps its OPLS shape for 200 ns with stiff bonds alone (user
+    decision 2026-11-28; evidence in docs/virtual_sites.md)."""
     from rdkit import Chem
     SP2 = Chem.HybridizationType.SP2
     rings = []

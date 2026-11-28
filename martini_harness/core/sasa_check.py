@@ -144,13 +144,10 @@ def regenerate_atoms(md, out, req, bonded):
     return ens.xyz_nm[keep]
 
 
-def partition_sasa(md, partitions, n_frames=200, sizes=None):
-    """SASA difference of candidate partitions before any type exists (mapping step). The atomistic ensemble is the
-    one stage 4 builds (derive_bonded.derive_ensemble, same seed and settings), made once and kept in
-    `research/ensemble_atoms.npz`; the atomistic SASA is kept in `research/sasa_aa.json`. Each partition, a list of
-    {atom id: weight} beads, is mapped onto the same frames as the final check uses, with bead radii from `sizes`
-    (one letter T/S/R per bead, per partition) or else from the size its heavy-atom weight implies (T up to 2.5, S up
-    to 3.5, R above). Returns [(difference %, band)] in order."""
+def research_ensemble(md):
+    """(molecule with hydrogens, frames [n, atoms, 3] nm) of the atomistic ensemble stage 4 builds
+    (derive_bonded.derive_ensemble, same seed and settings), resampled by Boltzmann weight. Made once and kept in
+    `research/ensemble_atoms.npz`, for the SASA and the virtual-site search (core/vsites.py) of the mapping step."""
     from .derive_bonded import derive_ensemble
     md = Path(md)
     wd = md / "research"
@@ -158,15 +155,24 @@ def partition_sasa(md, partitions, n_frames=200, sizes=None):
     req = json.loads((md / "input/request.json").read_text())
     mol = Chem.AddHs(Chem.MolFromSmiles(req["original_smiles"]))
     ens_file = wd / "ensemble_atoms.npz"
-    if ens_file.exists():
-        atoms = np.load(ens_file)["atom_xyz_nm"].astype(float)
-    else:
+    if not ens_file.exists():
         _, _, ens, _ = derive_ensemble(req["original_smiles"], req, md, C.ENV, float(C.ENV["default_temperature_K"]))
         w = ens.weights / ens.weights.sum()
         keep = np.random.default_rng(C.ENV["random_seed"]).choice(len(w), size=min(4000, len(w)), p=w)
-        atoms = ens.xyz_nm[keep]
-        np.savez_compressed(ens_file, atom_xyz_nm=atoms.astype(np.float32))
-        atoms = np.load(ens_file)["atom_xyz_nm"].astype(float)      # the same float32 frames as stage 4 saves
+        np.savez_compressed(ens_file, atom_xyz_nm=ens.xyz_nm[keep].astype(np.float32))
+    return mol, np.load(ens_file)["atom_xyz_nm"].astype(float)      # the same float32 frames as stage 4 saves
+
+
+def partition_sasa(md, partitions, n_frames=200, sizes=None):
+    """SASA difference of candidate partitions before any type exists (mapping step). The atomistic ensemble is the
+    one stage 4 builds (derive_bonded.derive_ensemble, same seed and settings), made once and kept in
+    `research/ensemble_atoms.npz`; the atomistic SASA is kept in `research/sasa_aa.json`. Each partition, a list of
+    {atom id: weight} beads, is mapped onto the same frames as the final check uses, with bead radii from `sizes`
+    (one letter T/S/R per bead, per partition) or else from the size its heavy-atom weight implies (T up to 2.5, S up
+    to 3.5, R above). Returns [(difference %, band)] in order."""
+    md = Path(md)
+    wd = md / "research"
+    mol, atoms = research_ensemble(md)
     pick = np.random.default_rng(C.ENV["random_seed"]).choice(len(atoms), size=min(n_frames, len(atoms)), replace=False)
     aa_file = wd / "sasa_aa.json"
     if aa_file.exists():

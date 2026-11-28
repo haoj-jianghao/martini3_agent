@@ -456,10 +456,13 @@ def cover_search(mol, pool, max_steps=50000, max_covers=500, make=None, slack=CO
     return [c for _, c in sorted(kept.values(), key=lambda x: x[0])]
 
 
-def assemble(mol, projs, n_seeds=6, precedents=None, sasa=None, similarity=None, n_sasa=6):
+def assemble(mol, projs, n_seeds=6, precedents=None, sasa=None, similarity=None, n_sasa=6, vsites=None):
     """Ranked candidate partitions. With `precedents`, the covers of the bead pool (`bead_pool`, `cover_search`),
     duplicates up to the molecule's symmetry removed; without a cover, the greedy assembly (`_greedy`).
-    Ranked: complete and within the mapping rules; fewest beads without an exact precedent; the SASA band (pass,
+    Ranked: complete and within the mapping rules; fewest beads without an exact precedent; how well the rigid
+    groups build with virtual sites (core/vsites.py: an interior bead in every fused ring system above four ring
+    beads, then the band of the worst site: none or comfortable, tight, fails), computed by
+    `vsites(partitions)` for every complete partition within the rules; the SASA band (pass,
     review, flag), computed by `sasa(partitions, sizes)` for the n_sasa best so far, a bead's size being that of
     its exact precedents when they agree, else the one its heavy-atom weight implies; ring beads sharing atoms
     before rings cut into unshared beads (user preference); fewer references; the
@@ -499,8 +502,18 @@ def assemble(mol, projs, n_seeds=6, precedents=None, sasa=None, similarity=None,
                        ([p['type'] for p in precedents(signature(hv, b['members']))] if precedents else [])}
             b['size'] = letters.pop() if len(letters) == 1 else size_of(sum(b['members'].values()))
 
+    ok = [c for c in cands if c['complete'] and not c['issues']]
+    if vsites and ok:
+        try:
+            for c, v in zip(ok, vsites([[b['members'] for b in c['beads']] for c in ok])):
+                c['vsites'] = v
+        except Exception as e:  # noqa: BLE001  (no conformers or no ensemble: rank without it, say why)
+            for c in ok:
+                c['vsites'] = {'error': f'{type(e).__name__}: {str(e)[:200]}'}
+
     def base(c):
-        return (not c['complete'], len(c['issues']), sum(not b['same_fragment'] for b in c['beads']))
+        return (not c['complete'], len(c['issues']), sum(not b['same_fragment'] for b in c['beads']),
+                *(c.get('vsites') or {}).get('rank', (0, 0)))
     cands.sort(key=lambda c: (*base(c), c['n_references'], -c['seed_similarity']))
     top = [c for c in cands if c['complete']][:n_sasa]
     if sasa and top:
