@@ -201,7 +201,7 @@ Replays issue one command at a time, so they do not cover what only a live model
 | `graph.mmd` | The compiled graph |
 | `final_message.md` | The report node's message |
 
-Also in the molecule folder: `research/` (the atomistic ensemble and SASA used for the up-front SASA of candidate partitions), `test/retries.json` (the seeds a GROMACS test was run with) and `test_attempts/attemptN/` (earlier test folders).
+Also in the molecule folder: `research/` (the stage-4 OPLS ensemble, built once in the research step and reused by stage 4 and repairs, and the SASA used for the up-front SASA of candidate partitions), `test/retries.json` (the seeds a GROMACS test was run with) and `test_attempts/attemptN/` (earlier test folders).
 
 `decisions/design_log.jsonl` records the agent's decisions. `manifest.json` records the harness version, a hash of its code and prompts, and the hashes of the configured input files used for provenance.
 

@@ -14,6 +14,7 @@ No molecular dynamics is run. Every value is a reproducible calculation from the
 usage: derive_bonded.py MOLDIR --env ENVIRONMENT_JSON
 """
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -22,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from .d5bonded import fit as F  # noqa: E402
-from .d5bonded.ensemble import d5_ensemble  # noqa: E402
+from .d5bonded.ensemble import D5Ensemble, d5_ensemble  # noqa: E402
 from .d5bonded.geometry import angles, dihedrals, distances  # noqa: E402
 from .d5bonded.energy import NumpyEnergy, build_model  # noqa: E402
 from .d5bonded.opls import POLAR_H_LJ, TopologyError, build_topology, load_supplied_topology  # noqa: E402
@@ -70,14 +71,42 @@ def get_topology(smiles, req, md, env):
     return build_topology(smiles, Path(md) / "bonded", env["opls_ff_gen_command"])
 
 
+ENSEMBLE_CACHE = "research/ensemble_d5.npz"
+
+
+def _ensemble_key(smiles, req, env, T):
+    """Everything the ensemble depends on: molecule, AA topology (the supplied file's hash, or the engine), the
+    ensemble settings, seed and temperature."""
+    top = req.get("aa_topology") or {}
+    return hashlib.sha256(json.dumps([smiles, top.get("sha256"), None if top else env.get("opls_ff_gen_command"),
+                                      env["bonded"], env["random_seed"], T], sort_keys=True).encode()).hexdigest()
+
+
+def _jsonable(o):
+    return o.tolist() if hasattr(o, "tolist") else str(o)
+
+
 def derive_ensemble(smiles, req, md, env, T):
-    """Topology (supplied or engine), energy model, ensemble; the attempt is recorded."""
+    """Topology (supplied or engine), energy model, ensemble; the attempt is recorded. The ensemble is built once
+    per molecule folder and kept in ENSEMBLE_CACHE (float64, bit-identical on reuse), keyed by `_ensemble_key`: the
+    research step builds it (sasa_check.research_ensemble), stage 4 and every repair reuse it (user decision
+    2026-11-28; it was 81 % of the run time when built each time)."""
     b = env["bonded"]
     try:
         t = get_topology(smiles, req, md, env)
         em = energy_model(t)
+        cache, key = Path(md) / ENSEMBLE_CACHE, _ensemble_key(smiles, req, env, T)
+        if cache.exists():
+            z = np.load(cache, allow_pickle=False)
+            if str(z["key"]) == key:
+                ens = D5Ensemble(xyz_nm=z["xyz_nm"], weights=z["weights"], atoms=json.loads(str(z["atoms"])),
+                                 minima=json.loads(str(z["minima"])), info=json.loads(str(z["info"])))
+                return em, t, ens, [dict(engine=t.engine, source=t.source, result=f"used; ensemble reused from {ENSEMBLE_CACHE}")]
         ens = d5_ensemble(smiles, n_conf=b["n_conformers"], temperature=T, n_samples=b["n_samples_per_minimum"],
                           seed=env["random_seed"], energy_model=em, hess_e_window=b["hess_e_window_kcal_mol"])
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(cache, key=key, xyz_nm=ens.xyz_nm, weights=ens.weights, atoms=json.dumps(ens.atoms),
+                            minima=json.dumps(ens.minima, default=_jsonable), info=json.dumps(ens.info, default=_jsonable))
     except (TopologyError, RuntimeError, OSError, KeyError, ValueError, TypeError) as e:
         src = ("supplied topology" if req.get("aa_topology") else "opls-ff-gen" if env.get("opls_ff_gen_command")
                else "stage 4")
@@ -130,6 +159,8 @@ def to_record(t, tid, R, w):
         rec["flexible_variant"] = dict(k=FLEX_K, source=FLEX_SOURCE)
     if sec == "dihedrals" and t["funct"] == 9:
         rec["potential_range_kJ_mol"] = round(t["range_kJ_mol"], 2)
+    if t.get("dihedral_angle"):
+        rec["dihedral_angle"] = t["dihedral_angle"]
     return rec
 
 

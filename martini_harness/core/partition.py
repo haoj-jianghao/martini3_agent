@@ -3,7 +3,8 @@ from reference models onto the target. No bead types are chosen here (partition 
 
 - `issues(mol, beads)`: what is wrong with a partition before any type exists: a bead of one heavy atom, a bead
   too large for an R bead, or an indivisible chemical group (carbonyl, carboxyl, ester, amide, nitro, nitrile,
-  sulfonyl, sulfoxide, phosphate) divided between beads (Souza 2021 SI section C1). Amides that share an atom
+  sulfonyl, sulfoxide, phosphate) divided between beads (Souza 2021 SI section C1), or a bead holding atoms of two
+  separate ring systems (`ring_systems`; user decision 2026-11-28). Amides that share an atom
   (imide, urea) keep only their carbonyls whole (`_matches`). Same size thresholds as
   cgbuild.bead_size_issue, which checks the typed beads at `build`.
 - `projections(mol, records)`: for the reference models with atom memberships most similar to the target, each
@@ -71,6 +72,27 @@ def _matches(hv):
     return [(name, g) for name, g in out if not (name == 'amide' and any(g & h for h in amides if h != g))]
 
 
+def ring_systems(hv):
+    """Atom-id sets of the ring systems: rings that share an atom (fused or spiro) are one system. A bead may hold
+    atoms of at most one: a bead across two separate rings would join them through a rotatable bond, and as part of
+    a rigid ring group it would hold them rigid across it (nilotinib's phenyl-N-imidazole, apixaban's aryl-N-pyrazole;
+    user decision 2026-11-28)."""
+    systems = []
+    for r in hv.mol.GetRingInfo().AtomRings():
+        s = {hv.ids[i] for i in r}
+        for t in [t for t in systems if t & s]:
+            systems.remove(t)
+            s |= t
+        systems.append(s)
+    return systems
+
+
+def _spanned(members, systems):
+    """The ring systems a bead holds atoms of."""
+    inside = {i for i, w in members.items() if w > 0}
+    return [s for s in systems if inside & s]
+
+
 def groups(mol):
     """Atom-id sets of the indivisible groups present in the molecule (see `_matches`)."""
     return [set(g) for _, g in _matches(Heavy(mol))]
@@ -90,6 +112,12 @@ def issues(mol, beads):
         branched = any(sum(nb.GetAtomicNum() > 1 for nb in a.GetNeighbors()) == 4 for a in atoms)
         if n > (5.5 if branched else 4.5):
             out.append(f'bead {k + 1} ({_ids(b)}) holds {n:g} heavy atoms: more than an R bead represents (4, or 5 when fully branched)')
+    systems = ring_systems(hv)
+    for k, b in enumerate(beads):
+        spanned = _spanned(b, systems)
+        if len(spanned) > 1:
+            out.append(f'bead {k + 1} ({_ids(b)}) holds atoms of {len(spanned)} separate ring systems '
+                       f'({"; ".join(",".join(map(str, sorted(x))) for x in spanned)}): a bead may not join two rings')
     divided = []          # larger groups come first in INDIVISIBLE; a carbonyl inside a divided ester is not repeated
     for name, g in _matches(hv):
         ids = sorted(g)
@@ -282,9 +310,12 @@ def _greedy(mol, projs, n_seeds=6, precedents=None):
     return cands
 
 
-def _bead_ok(hv, grp, members):
+def _bead_ok(hv, grp, members, systems=()):
     """A bead the mapping rules allow on its own: 2-4 heavy atoms (5 when fully branched; a lone heteroatom of a
-    five-membered aromatic ring), and no indivisible group cut by its boundary."""
+    five-membered aromatic ring), atoms of at most one ring system (`ring_systems`), and no indivisible group cut by
+    its boundary."""
+    if len(_spanned(members, systems)) > 1:
+        return False
     n = sum(members.values())
     atoms = [hv.atom(i) for i, w in members.items() if w > 0]
     ring5_het = len(atoms) == 1 and atoms[0].GetAtomicNum() != 6 and atoms[0].GetIsAromatic() and atoms[0].IsInRingSize(5)
@@ -321,10 +352,11 @@ def bead_maker(mol, precedents, similarity=None):
     """A function members -> bead dict (or None when the mapping rules do not allow the bead). A bead without a
     given source takes the closest indexed bead holding its fragment (atom memberships first) as its source."""
     hv, grp = Heavy(mol), groups(mol)
+    systems = ring_systems(hv)
     sim = similarity or (lambda rid: 0.0)
 
     def make(members, source=None, ref_type=None):
-        if not _bead_ok(hv, grp, members):
+        if not _bead_ok(hv, grp, members, systems):
             return None
         pre = precedents(signature(hv, members))
         if not source and pre:

@@ -759,9 +759,20 @@ def cmd_build(a):
             L.append(f"  {t['beads'][0]} {t['beads'][1]}  1  {val(t, 'b0'):.3f}  ; {t['term_id']} {t['role']}")
         L.append('#endif')
     if by['angles']:
-        L += ['', '[ angles ]', '; i j k funct theta0(deg) k   (funct 2 = cosine-harmonic)']
+        L += ['', '[ angles ]', '; i j k funct theta0(deg) k   (funct 2 = cosine-harmonic, 10 = restricted bending)']
         for t in by['angles']:
-            L.append(f"  {' '.join(map(str, t['beads']))}  2  {val(t, 'theta0'):.1f}  {val(t, 'k'):.2f}  ; {t['term_id']}")
+            n = t.get('dihedral_angle')
+            if n:
+                dd = ', '.join(f"{x['kind']} {'-'.join(map(str, x['beads']))}" for x in n['dihedrals'])
+                lim = n['reb_barrier_limit_kT']
+                if t['function'] == 10:
+                    L.append(f"; {t['term_id']}: angle of dihedral {dd}. ReB (funct 10) is used because the fitted cosine-harmonic angle "
+                             f"(k {n['k_cosine']:.2f}) reaches the singular {n['singular_end_deg']} deg at {n['barrier_kT']:.2f} kT, below {lim:g} kT")
+                else:
+                    L.append(f"; {t['term_id']}: angle of dihedral {dd}. Cosine-harmonic reaches the singular {n['singular_end_deg']} deg at "
+                             f"{n['barrier_kT']:.2f} kT (not below {lim:g} kT); if the model is unstable, changing it to ReB "
+                             f"(funct 10, same theta0, k {n['k_reb']:.2f} = k sin2 theta0) may improve stability")
+            L.append(f"  {' '.join(map(str, t['beads']))}  {t['function']}  {val(t, 'theta0'):.1f}  {val(t, 'k'):.2f}  ; {t['term_id']}")
     if by['dihedrals']:
         L += ['', '[ dihedrals ]', '; i j k l funct phi0(deg) k   (funct 2 = improper); i j k l 9 phi_s k n (Fourier)']
         for t in by['dihedrals']:

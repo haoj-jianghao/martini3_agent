@@ -65,7 +65,7 @@ def run(args, mode: str) -> int:
              "aa_topology": str(Path(args.aa_topology).resolve()), "moldir": str(moldir), "mode": mode,
              "replay_log": str(Path(args.log).resolve()) if mode == "replay" else "", "events": []}
     print(f"molecule folder: {moldir}", flush=True)
-    t0, k = time.time(), 0
+    t0, k = time.monotonic(), 0   # monotonic: the wall clock can jump (WSL), elapsed times must not
     cfgrun = {"configurable": {"thread_id": args.id}, "recursion_limit": 200}
     log = (moldir / "harness/events.log").open("a")
     for upd in app.stream(state, config=cfgrun, stream_mode="updates"):
@@ -73,13 +73,13 @@ def run(args, mode: str) -> int:
             k += 1
             (moldir / f"harness/state/{k:02d}_{node}.json").write_text(json.dumps(delta, indent=1, default=str))
             for ev in (delta or {}).get("events", []):
-                line = f"[{time.time() - t0:7.0f} s] {ev}"
+                line = f"[{time.monotonic() - t0:7.0f} s] {ev}"
                 print(line, flush=True)
                 log.write(line + "\n")
                 log.flush()  # so the log can be followed while the run goes on
     log.close()
     final = app.get_state(cfgrun).values
-    info.update({"finished_utc": _utc(), "wall_s": round(time.time() - t0), "status": final.get("status"),
+    info.update({"finished_utc": _utc(), "wall_s": round(time.monotonic() - t0), "status": final.get("status"),
                  "repairs": final.get("repairs", 0)})
     if mode == "replay" and args.compare:
         info["replay_comparison"] = compare_designs(moldir / "decisions/design.json", Path(args.compare))

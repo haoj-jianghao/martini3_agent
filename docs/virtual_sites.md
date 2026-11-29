@@ -73,19 +73,23 @@ and virtual sites would bring the standard Martini construction and speed, not s
   model would need caps four times lower (`TIMESTEP_PS`) or constraints.
 - **One run, one replica.** 200 ns from one start; no multi-replica statistics.
 - **Not from the core, but seen in the same run:**
-  - angle 2-8-9 (core to side chain) is fitted at 173.3 deg while the OPLS ensemble averages 158.0 deg; in the MD it
-    averages 164.2 deg and reaches 179.9 deg. A nearly straight angle is safe here only because no dihedral runs
-    through it;
+  - angle 2-8-9 (core to side chain) has its potential minimum at 173.3 deg. That is correct: near 180 deg the
+    angular volume (sin theta) pushes the average below the minimum, and this potential alone gives the OPLS mean of
+    158 deg. In the MD it averages 164.2 deg and reaches 179.9 deg, because the three angles at bead 8 (1-8-9, 2-8-9,
+    7-8-9) are fitted independently although they are coupled (correlations -0.61 and +0.76 in OPLS). Not pursued
+    (user decision 2026-11-28): unclear whether this belongs to the parameterization or is inherent to
+    coarse-graining. A nearly straight angle is safe here only because no dihedral runs through it;
   - the side-chain dihedral 7-8-9-10 keeps its two states but not their balance: MD 74 % / 15 %, OPLS 50 % / 41 %
-    (bins -60 to 0 deg and 120 to 180 deg).
+    (bins -60 to 0 deg and 120 to 180 deg). Not pursued (user decision 2026-11-28), for the same reason.
 
 ## Related open items
 
 - **A bead bridging two separate rings** (dasatinib's `15,16,17,18`: thiazole C15-C16, NH linker N17, pyrimidine C18)
-  makes R3 merge two rings across a rotatable bond into one group above four beads, which then needs virtual sites
-  and often fails. Deferred (user decision 2026-11-28): such partitions rank far down (dasatinib ranks 469 onward) and
-  never reached a supplied partition. When addressed, decide whether the bridging bead joins one ring group (a
-  flexible joint; only `rigid_groups` changes) or both (a ball joint; the stage-4 term builder must allow a bead in
-  two groups).
+  makes R3 merge two rings across a rotatable bond into one group above four beads, which then needs virtual sites.
+  First deferred, because such partitions ranked far down for dasatinib; then, on ten more drug-like molecules
+  (`runs/drug_mapping2-20261128`), two P1s used one as a virtual site: nilotinib `12,13,14,21` (phenyl-N-imidazole)
+  and apixaban `6,9,10,31` (aryl-N-pyrazole), both comfortable, both without a precedent. Resolved by refusing such a
+  bead (user decision 2026-11-28): a bead may hold atoms of at most one ring system, rings sharing an atom being one
+  system (`partition.ring_systems`, checked in `_bead_ok` for every pool bead and in `issues` for every partition).
 - **No fail-safe** for a partition with no passing hinge. None was needed for fused aromatic systems: across
   naproxen, caffeine and carbamazepine, all 117 candidates that need sites pass (79 comfortable, 38 tight).

@@ -18,12 +18,19 @@ SI C3-C4:
                 is excluded from the other beads (PBEN, CUME, CLPR).
   Other edges   bonds, never constraints. Stiff bonds stay bonds, with k capped per bead type.
   Angles        every i-j-k path, unless i-k is itself connected (the triangle fixes it) or the angle
-                is nearly unrestrained (k below kT).
+                is nearly unrestrained (k below kT), or it is a substituent's angle on a rigid group
+                (bridge bonds and position term fix it; fitted if the position term was dropped). An angle across a bond between two rigid groups
+                is kept and fitted: that bond has no bridge and no position term.
   Exclusions    rigid groups and substituents as above; also 2nd and 3rd neighbours whose ensemble mean
                 distance is below their Lennard-Jones sigma (Souza SI C3 p.44).
   Dihedrals     at most one per central edge, the one with the largest potential range; dropped when
                 the range is below kT, or when a flanking angle reaches BEND_LIMIT_DEG in more than
                 BEND_FRACTION of the ensemble (SI C4, angles around 180 deg).
+  Restricted    an angle of a kept proper dihedral whose cosine-harmonic potential reaches 180 deg
+  bending       below REB_BARRIER_KT kT becomes ReB (funct 10, same theta0 and curvature), so it cannot
+                straighten and make the dihedral singular (Bulacu 2013). Impropers likewise, on their angles
+                outside a rigid group, with the barrier to the nearer of 0 and 180 deg; a bridge angle that has
+                no term is fitted and always added (ReB if below the barrier, cosine-harmonic otherwise).
 """
 import math
 from collections import defaultdict
@@ -38,6 +45,7 @@ BEND_LIMIT_DEG = 160.0
 BEND_LOW_DEG = 20.0           # SI C4 warns about angles around 0 and 180 deg alike
 NEAR_LINEAR_TRIANGLE_DEG = 150.0
 BEND_FRACTION = 0.05
+REB_BARRIER_KT = 5.0          # an angle of a kept proper dihedral that reaches 180 deg below this gets restricted bending
 TIMESTEP_PS = 0.02
 MIN_PERIOD_STEPS = 10.0       # the GROMACS guideline (grompp notes a bond whose period is below 10 timesteps);
                               # 9 until 2026-11-21, which put capped T-T bonds at 9.4 steps (CINA)
@@ -323,6 +331,7 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
     excl = set()
     for g in groups:
         excl.update(combinations(sorted(g), 2))
+    positioned = set()                # (substituent, group) pairs that got a position term
     for j, anchors in sorted(substituents.items()):
         by_group = defaultdict(set)
         for gi, a in anchors:
@@ -350,6 +359,7 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
                 t = _position_term(R, w, (third[0], e[0], e[1], j), rep, masses, temperature, kT, dropped)
                 if t:
                     terms.append(t)
+                    positioned.add((j, gi))
             for x in groups[gi]:
                 if x not in attach and x != j:
                     excl.add(tuple(sorted((x, j))))
@@ -369,7 +379,13 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
                 dropped.append(dict(kind="angle", beads=[i, j, k], reason="inside a rigid group: constraints and improper fix it"))
                 continue
             gs = [group_of.get(b) for b in (i, j, k)]
-            big = [g for g in set(gs) if g is not None and gs.count(g) == 2 and g in tri_of and tri_of[g]]
+            # only a true substituent (third bead in no rigid group) is fixed by bridge bonds and a position term;
+            # an angle across a bond between two rigid groups has neither, so it is fitted like a chain angle
+            # ... and only when its position term exists: without it (dropped because the bridge triangle is nearly
+            # straight) the substituent's angles to the group are fitted (BOSU 3, SILD 14; user decision 2026-11-29)
+            odd = [b for b, x in zip((i, j, k), gs) if x is None]
+            big = [g for g in set(gs) if g is not None and gs.count(g) == 2 and g in tri_of and tri_of[g]
+                   and all(x is None for x in gs if x != g) and (odd[0], g) in positioned]
             if big:
                 dropped.append(dict(kind="angle", beads=[i, j, k], reason="substituent on a rigid group: bridge bonds and position term fix it"))
                 continue
@@ -435,6 +451,10 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
             t.update(funct=9, fourier=[x for x in p["terms"] if x["k"] >= F.FOURIER_MIN_K])
         terms.append(t)
 
+    _restricted_bending(terms, dropped, kT)
+    _restricted_bending_impropers(terms, dropped, kT, R, w, temperature, group_of, rep, masses)
+    _dihedral_angle_notes(terms, kT)
+
     # 2nd and 3rd neighbours whose mapped distance is inside their repulsive wall (Souza SI C3 p.44):
     # at nrexcl 1 the CG non-bonded interaction would hold them apart and distort the fitted terms.
     if sigma is not None:
@@ -460,6 +480,107 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
             flags.append(dict(flag="two_bead_ring_cog_length", beads=owners, length_nm=round(float(mean_d[owners[0], owners[1]]), 3),
                               note="COG length is not volume-refined (Souza SI C3 p.42); check SASA or density before production"))
     return dict(terms=terms, dropped=dropped, exclusions=sorted(excl), close_pairs=close_pairs, groups=groups, flags=flags)
+
+
+def _restricted_bending(terms, dropped, kT):
+    """ReB (GROMACS angle funct 10, V = 1/2 k (cos t - cos t0)^2 / sin^2 t) on an angle of a kept proper dihedral when
+    the fitted cosine-harmonic potential lets it reach 180 deg: V(180) - V(t0) = 1/2 k (1 + cos t0)^2 below
+    REB_BARRIER_KT kT. Its wall diverges at 180 deg, where the dihedral is undefined (Bulacu 2013; Souza SI C4).
+    Same t0 and the same curvature at t0: k_ReB = k_cos sin^2 t0, so the timestep cap carries over. An angle of
+    such a dihedral that was dropped as unrestrained (k below kT) gets ReB from its fitted t0 and k."""
+    by = {}
+    for t in terms:
+        if t["section"] == "angles":
+            by[tuple(t["beads"])] = by[tuple(t["beads"][::-1])] = t
+    loose = {}
+    for d in dropped:
+        if d["kind"] == "angle" and d["reason"].startswith("unrestrained") and d.get("theta0") is not None:
+            loose[tuple(d["beads"])] = loose[tuple(d["beads"][::-1])] = d
+    for q in [t["beads"] for t in terms if t["section"] == "dihedrals" and t["role"] == "torsion"]:
+        for trip in (tuple(q[:3]), tuple(q[1:])):
+            t = by.get(trip)
+            if t is None and trip in loose:
+                d = loose.pop(trip)
+                loose.pop(trip[::-1], None)
+                dropped.remove(d)
+                t = dict(section="angles", beads=list(d["beads"]), funct=2, role="chain", theta0=d["theta0"], k=d["k"])
+                terms.append(t)
+                by[trip] = by[trip[::-1]] = t
+            if t is None or t["funct"] != 2:
+                continue
+            c0 = math.cos(math.radians(t["theta0"]))
+            barrier = 0.5 * t["k"] * (1 + c0) ** 2
+            if barrier < REB_BARRIER_KT * kT:
+                t.update(funct=10, k_cosine=t["k"], k=t["k"] * (1 - c0 ** 2),
+                         rule=f"restricted bending: angle of dihedral {'-'.join(str(b + 1) for b in q)}, cosine-harmonic reaches "
+                              f"180 deg at {barrier / kT:.2f} kT (below {REB_BARRIER_KT:g} kT); k_cosine {t['k']:.2f}, k_ReB = k_cosine sin2 theta0")
+
+
+def _restricted_bending_impropers(terms, dropped, kT, R, w, temperature, group_of, pos, masses):
+    """ReB on the angles of an improper (substituent position term, ring planarity). An improper is undefined when one
+    of its angles reaches 0 or 180 deg, so the barrier is taken to the nearer end: min of 1/2 k (1 + cos t0)^2 and
+    1/2 k (1 - cos t0)^2, below REB_BARRIER_KT kT. An angle whose three beads lie in one rigid group is skipped
+    (constraints fix it). An angle without a term (a substituent's bridge angle, closed into a triangle by its two
+    bridge bonds) is fitted from the ensemble like any angle, capped for the timestep, and always added: as ReB if it
+    passes, cosine-harmonic otherwise (user decision 2026-11-28). The two bridge bonds alone let it collapse:
+    APIX 2-4-1 reached 2.8 deg in MD (OPLS min 26.7 deg) and SILD 2-5-1 0.2 deg (OPLS min 16.3 deg; its fitted
+    angle reaches 0 deg only at 6.7 kT), and the position terms 3-2-4-1 and 6-2-5-1 blew up."""
+    by = {}
+    for t in terms:
+        if t["section"] == "angles":
+            by[tuple(t["beads"])] = by[tuple(t["beads"][::-1])] = t
+    for q in [t["beads"] for t in terms if t["section"] == "dihedrals" and t["role"] != "torsion"]:
+        for trip in (tuple(q[:3]), tuple(q[1:])):
+            g = group_of.get(trip[0])
+            if g is not None and group_of.get(trip[1]) == g == group_of.get(trip[2]):
+                continue
+            t, new = by.get(trip), False
+            if t is None:
+                p = F.fit_angle(angles(R, [trip])[:, 0], w, temperature)
+                k = min(p["ktheta"], angle_k_limit(pos, trip, masses, p["theta0"]))
+                t, new = dict(section="angles", beads=list(trip), funct=2, role="improper_angle", theta0=p["theta0"], k=k), True
+            if t["funct"] != 2:
+                continue
+            c0 = math.cos(math.radians(t["theta0"]))
+            barrier, end = min((0.5 * t["k"] * (1 + c0) ** 2, 180), (0.5 * t["k"] * (1 - c0) ** 2, 0))
+            name = '-'.join(str(b + 1) for b in q)
+            if barrier < REB_BARRIER_KT * kT:
+                t.update(funct=10, k_cosine=t["k"], k=t["k"] * (1 - c0 ** 2),
+                         rule=f"restricted bending: angle of improper {name}, cosine-harmonic reaches "
+                              f"{end} deg at {barrier / kT:.2f} kT (below {REB_BARRIER_KT:g} kT); k_cosine {t['k']:.2f}, k_ReB = k_cosine sin2 theta0")
+            elif new:
+                t["rule"] = (f"angle of improper {name} added (it had no term): cosine-harmonic reaches {end} deg at "
+                             f"{barrier / kT:.2f} kT (not below {REB_BARRIER_KT:g} kT)")
+            if new:
+                terms.append(t)
+                by[trip] = by[trip[::-1]] = t
+                same = lambda b: list(b) in (list(trip), list(trip[::-1]))  # noqa: E731
+                dropped[:] = [d for d in dropped if not (d["kind"] == "angle" and same(d["beads"]))]
+
+
+def _dihedral_angle_notes(terms, kT):
+    """For every angle term that is an angle of a proper or improper dihedral: the dihedrals, the singular end (180 deg
+    for a proper dihedral, the nearer of 0 and 180 deg for an improper) and the barrier of the fitted cosine-harmonic
+    angle to reach it. The itp writer turns it into a comment line above the angle."""
+    by = {}
+    for t in terms:
+        if t["section"] == "angles":
+            by[tuple(t["beads"])] = by[tuple(t["beads"][::-1])] = t
+    for d in [t for t in terms if t["section"] == "dihedrals"]:
+        q, proper = d["beads"], d["role"] == "torsion"
+        for trip in (tuple(q[:3]), tuple(q[1:])):
+            t = by.get(trip)
+            if t is None:
+                continue
+            k_cos = t.get("k_cosine", t["k"])
+            c0 = math.cos(math.radians(t["theta0"]))
+            ends = [(0.5 * k_cos * (1 + c0) ** 2, 180)] + ([] if proper else [(0.5 * k_cos * (1 - c0) ** 2, 0)])
+            barrier, end = min(ends)
+            n = t.setdefault("dihedral_angle", dict(dihedrals=[], barrier_kT=None, singular_end_deg=None))
+            n["dihedrals"].append(dict(beads=[b + 1 for b in q], kind="proper" if proper else "improper"))
+            if n["barrier_kT"] is None or barrier / kT < n["barrier_kT"]:
+                n.update(barrier_kT=round(barrier / kT, 2), singular_end_deg=end, k_cosine=round(k_cos, 2),
+                         k_reb=round(k_cos * (1 - c0 ** 2), 2), reb_barrier_limit_kT=REB_BARRIER_KT)
 
 
 def _within_group_plus_one(q, group_of):
