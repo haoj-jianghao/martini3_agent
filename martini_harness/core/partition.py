@@ -110,8 +110,9 @@ def issues(mol, beads):
             out.append(f'bead {k + 1} ({_ids(b)}) holds {n:g} heavy atom(s): a bead is a fragment of 2-4 heavy atoms, '
                        f'not a lone atom (only a lone heteroatom of a five-membered aromatic ring, as in thiophene, is published)')
         branched = any(sum(nb.GetAtomicNum() > 1 for nb in a.GetNeighbors()) == 4 for a in atoms)
-        if n > (5.5 if branched else 4.5):
-            out.append(f'bead {k + 1} ({_ids(b)}) holds {n:g} heavy atoms: more than an R bead represents (4, or 5 when fully branched)')
+        if n > (5.5 if branched or terminal_group(hv, b) else 4.5):
+            out.append(f'bead {k + 1} ({_ids(b)}) holds {n:g} heavy atoms: more than an R bead represents (4, or 5 when '
+                       f'fully branched, or 5 for an indivisible group with the single atoms on it at an end of the molecule)')
     systems = ring_systems(hv)
     for k, b in enumerate(beads):
         spanned = _spanned(b, systems)
@@ -127,6 +128,26 @@ def issues(mol, beads):
             out.append(f'the {name} group (atoms {",".join(map(str, ids))}) is divided between beads '
                        f'(Souza SI C1: keep a chemical group in one bead)')
     return out
+
+
+def terminal_group(hv, members):
+    """A 5-atom bead allowed as an edge case (user decision 2026-11-29): an indivisible group (`_matches`) with only
+    the single atoms that hang off it (bonded to nothing outside the group), and exactly one bond to the rest of the
+    molecule, so the bead is at an end. The published N,N-dimethylformamide keeps CN(C)C=O in one bead
+    (FF300:solvent:DMFD, P3a); loperamide's dimethylamide needs it (the amide is indivisible, its two methyls cannot be
+    lone beads). Weights must be whole."""
+    ids = {i for i, w in members.items() if w > 0}
+    if len(ids) != 5 or any(w < 0.999 for w in members.values()):
+        return False
+    nb = lambda i: {hv.ids[x.GetIdx()] for x in hv.atom(i).GetNeighbors()}  # noqa: E731
+    if sum(len(nb(i) - ids) for i in ids) != 1:
+        return False
+    return any(g <= ids and all(nb(i) <= g for i in ids - g) for _, g in _matches(hv))
+
+
+def terminal_group_bead(mol, ids):
+    """`terminal_group` for a molecule read with hydrogens and a list of atom ids (the build's size check)."""
+    return terminal_group(Heavy(mol), {i: 1.0 for i in ids})
 
 
 def _ids(b):
@@ -311,7 +332,7 @@ def _greedy(mol, projs, n_seeds=6, precedents=None):
 
 
 def _bead_ok(hv, grp, members, systems=()):
-    """A bead the mapping rules allow on its own: 2-4 heavy atoms (5 when fully branched; a lone heteroatom of a
+    """A bead the mapping rules allow on its own: 2-4 heavy atoms (5 when fully branched or a `terminal_group`; a lone heteroatom of a
     five-membered aromatic ring), atoms of at most one ring system (`ring_systems`), and no indivisible group cut by
     its boundary."""
     if len(_spanned(members, systems)) > 1:
@@ -322,7 +343,7 @@ def _bead_ok(hv, grp, members, systems=()):
     if n < 1.5 and not ring5_het:
         return False
     branched = any(sum(nb.GetAtomicNum() > 1 for nb in a.GetNeighbors()) == 4 for a in atoms)
-    if n > (5.5 if branched else 4.5):
+    if n > (5.5 if branched or terminal_group(hv, members) else 4.5):
         return False
     inside = {i for i, w in members.items() if w > 0}
     whole = {i for i, w in members.items() if w > 0.999}
@@ -399,7 +420,7 @@ def bead_pool(mol, projs, precedents, similarity=None, max_exact=5, max_open=4):
         members = {i: 1.0 for i in st}
         if frozenset(members.items()) in pool:
             continue
-        if len(st) <= max_open or precedents(signature(hv, members)):
+        if len(st) <= max_open or precedents(signature(hv, members)) or terminal_group(hv, members):
             add(members)
     return list(pool.values())
 

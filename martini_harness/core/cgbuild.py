@@ -475,7 +475,8 @@ def bead_size_issue(bead, n, atoms):
     Other allowed exceptions, all seen in the published small-molecule library (90 mapped models, 2026-11-10):
     a ring heteroatom of a five-membered aromatic ring alone in a T bead (THIO, FURA, IMID, PYRR); a compact
     four-atom group in an S bead (CF3 in BZTF, NO2 in NBAPH, branched alkyl in MCYPE); two ring atoms in an S bead
-    (MCYPE); iodine or bromine with two carbons in an R bead (IOBZ, IOPHE)."""
+    (MCYPE); iodine or bromine with two carbons in an R bead (IOBZ, IOPHE); an indivisible group with its single
+    atoms, 5 atoms at an end of the molecule, in an R bead (DMFD; partition.terminal_group)."""
     t = bead['type']
     size = t[0] if t[0] in 'ST' else 'R'
     ring5_het = (len(atoms) == 1 and atoms[0].GetAtomicNum() != 6 and atoms[0].GetIsAromatic()
@@ -491,6 +492,9 @@ def bead_size_issue(bead, n, atoms):
     if size == 'R' and n < 3.5 and not any(at.GetAtomicNum() in (35, 53) for at in atoms):
         return f'{n:g} heavy atoms in an R (4-atom) bead'
     branched = any(sum(nb.GetAtomicNum() > 1 for nb in at.GetNeighbors()) == 4 for at in atoms)
+    if not branched and size == 'R' and 4.5 < n < 5.5 and atoms:
+        from .partition import terminal_group_bead
+        branched = terminal_group_bead(atoms[0].GetOwningMol(), [at.GetIdx() + 1 for at in atoms])
     if size == 'R' and n > (5.5 if branched else 4.5):
         return f'{n:g} heavy atoms in an R (4-atom) bead'
     return None
@@ -768,6 +772,9 @@ def cmd_build(a):
                 if t['function'] == 10:
                     L.append(f"; {t['term_id']}: angle of dihedral {dd}. ReB (funct 10) is used because the fitted cosine-harmonic angle "
                              f"(k {n['k_cosine']:.2f}) reaches the singular {n['singular_end_deg']} deg at {n['barrier_kT']:.2f} kT, below {lim:g} kT")
+                elif n.get('k_reb') is None:
+                    L.append(f"; {t['term_id']}: angle of dihedral {dd}. Cosine-harmonic; theta0 is at the singular end, so ReB "
+                             f"(k sin2 theta0 = 0) does not apply")
                 else:
                     L.append(f"; {t['term_id']}: angle of dihedral {dd}. Cosine-harmonic reaches the singular {n['singular_end_deg']} deg at "
                              f"{n['barrier_kT']:.2f} kT (not below {lim:g} kT); if the model is unstable, changing it to ReB "

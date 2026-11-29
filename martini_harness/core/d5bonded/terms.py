@@ -46,6 +46,7 @@ BEND_LOW_DEG = 20.0           # SI C4 warns about angles around 0 and 180 deg al
 NEAR_LINEAR_TRIANGLE_DEG = 150.0
 BEND_FRACTION = 0.05
 REB_BARRIER_KT = 5.0          # an angle of a kept proper dihedral that reaches 180 deg below this gets restricted bending
+REB_MIN_END_DEG = 1.0        # no ReB when theta0 is this close to 0 or 180 deg: k_ReB = k sin2 theta0 would be ~0
 TIMESTEP_PS = 0.02
 MIN_PERIOD_STEPS = 10.0       # the GROMACS guideline (grompp notes a bond whose period is below 10 timesteps);
                               # 9 until 2026-11-21, which put capped T-T bonds at 9.4 steps (CINA)
@@ -358,6 +359,16 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
             if third:
                 t = _position_term(R, w, (third[0], e[0], e[1], j), rep, masses, temperature, kT, dropped)
                 if t:
+                    # its flank angle e0-e1-j: a fitted minimum at the singular end (0 or 180 deg) means nothing can
+                    # keep the improper defined (LOPE 12-14-2: theta0 0.0), so the term is dropped and J2 fits the
+                    # substituent's angles instead (user decision 2026-11-29)
+                    fl = F.fit_angle(angles(R, [(e[0], e[1], j)])[:, 0], w, temperature)
+                    if _reb_degenerate(fl["theta0"]):
+                        dropped.append(dict(kind="dihedral", beads=list(t["beads"]), reason=(
+                            f"position term singular: its flank angle {e[0] + 1}-{e[1] + 1}-{j + 1} fits with theta0 "
+                            f"{fl['theta0']:.1f} deg, at the singular end")))
+                        t = None
+                if t:
                     terms.append(t)
                     positioned.add((j, gi))
             for x in groups[gi]:
@@ -404,9 +415,12 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
 
     # --- dihedrals: best per central edge
     in_group = lambda a, b: a in group_of and group_of.get(a) == group_of.get(b)
+    covalent = set(graph)            # bead pairs with an all-atom bond (bridge bonds are not)
     for j, k in sorted(connected):
         if in_group(j, k):
             continue
+        if (j, k) not in covalent:   # a bridge bond stands in for the ring's rigidity: no torsion over it (LOPE d10,
+            continue                 # the same twist as d9, OPLS correlation -1.00; user decision 2026-11-29)
         cands = []
         for i in sorted(nbr[j] - {k}):
             for l in sorted(nbr[k] - {j, i}):
@@ -451,7 +465,7 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
             t.update(funct=9, fourier=[x for x in p["terms"] if x["k"] >= F.FOURIER_MIN_K])
         terms.append(t)
 
-    _restricted_bending(terms, dropped, kT)
+    _restricted_bending(terms, dropped, kT, R, w, temperature, rep, masses)
     _restricted_bending_impropers(terms, dropped, kT, R, w, temperature, group_of, rep, masses)
     _dihedral_angle_notes(terms, kT)
 
@@ -482,12 +496,21 @@ def build_terms(mol_h, M, xyz_nm, weights, masses, is_virtual, temperature, bead
     return dict(terms=terms, dropped=dropped, exclusions=sorted(excl), close_pairs=close_pairs, groups=groups, flags=flags)
 
 
-def _restricted_bending(terms, dropped, kT):
+def _reb_degenerate(theta0):
+    """ReB keeps the curvature at theta0 (k_ReB = k sin2 theta0): at 0 or 180 deg it would be a zero term
+    (LOPE 12-14-2: theta0 0.0, k 0.00). Such an angle is never written as ReB (user decision 2026-11-29)."""
+    return theta0 < REB_MIN_END_DEG or theta0 > 180.0 - REB_MIN_END_DEG
+
+
+def _restricted_bending(terms, dropped, kT, R=None, w=None, temperature=None, pos=None, masses=None):
     """ReB (GROMACS angle funct 10, V = 1/2 k (cos t - cos t0)^2 / sin^2 t) on an angle of a kept proper dihedral when
     the fitted cosine-harmonic potential lets it reach 180 deg: V(180) - V(t0) = 1/2 k (1 + cos t0)^2 below
     REB_BARRIER_KT kT. Its wall diverges at 180 deg, where the dihedral is undefined (Bulacu 2013; Souza SI C4).
     Same t0 and the same curvature at t0: k_ReB = k_cos sin^2 t0, so the timestep cap carries over. An angle of
-    such a dihedral that was dropped as unrestrained (k below kT) gets ReB from its fitted t0 and k."""
+    such a dihedral that was dropped as unrestrained (k below kT) gets ReB from its fitted t0 and k. An angle dropped
+    because its ends are connected ("triangle fixes it") is fitted and added when the triangle has a bond as a side,
+    not only constraints: bonds can let the triangle flatten (LOPE 2-12-14, 1.7 kT to straighten; user decision
+    2026-11-29); ReB below the barrier, cosine-harmonic otherwise."""
     by = {}
     for t in terms:
         if t["section"] == "angles":
@@ -496,9 +519,29 @@ def _restricted_bending(terms, dropped, kT):
     for d in dropped:
         if d["kind"] == "angle" and d["reason"].startswith("unrestrained") and d.get("theta0") is not None:
             loose[tuple(d["beads"])] = loose[tuple(d["beads"][::-1])] = d
+    tri = {}
+    for d in dropped:
+        if d["kind"] == "angle" and d["reason"].startswith("i-k connected"):
+            tri[tuple(d["beads"])] = tri[tuple(d["beads"][::-1])] = d
+    cons = {tuple(sorted(t["beads"])) for t in terms if t["section"] == "constraints"}
     for q in [t["beads"] for t in terms if t["section"] == "dihedrals" and t["role"] == "torsion"]:
         for trip in (tuple(q[:3]), tuple(q[1:])):
             t = by.get(trip)
+            sides = [tuple(sorted(x)) for x in ((trip[0], trip[1]), (trip[1], trip[2]), (trip[0], trip[2]))]
+            if t is None and trip in tri and R is not None and not all(x in cons for x in sides):
+                d = tri.pop(trip)
+                tri.pop(trip[::-1], None)
+                p = F.fit_angle(angles(R, [trip])[:, 0], w, temperature)
+                if _reb_degenerate(p["theta0"]):
+                    d["reason"] += f"; flank of torsion {'-'.join(str(b + 1) for b in q)} not protected: fitted theta0 {p['theta0']:.1f} deg at the singular end"
+                    continue
+                dropped.remove(d)
+                k = min(p["ktheta"], angle_k_limit(pos, trip, masses, p["theta0"]))
+                t = dict(section="angles", beads=list(trip), funct=2, role="dihedral_flank", theta0=p["theta0"], k=k,
+                         rule=f"angle of torsion {'-'.join(str(b + 1) for b in q)} added: its triangle has a bond as a side, "
+                              f"so it can flatten")
+                terms.append(t)
+                by[trip] = by[trip[::-1]] = t
             if t is None and trip in loose:
                 d = loose.pop(trip)
                 loose.pop(trip[::-1], None)
@@ -510,7 +553,7 @@ def _restricted_bending(terms, dropped, kT):
                 continue
             c0 = math.cos(math.radians(t["theta0"]))
             barrier = 0.5 * t["k"] * (1 + c0) ** 2
-            if barrier < REB_BARRIER_KT * kT:
+            if barrier < REB_BARRIER_KT * kT and not _reb_degenerate(t["theta0"]):
                 t.update(funct=10, k_cosine=t["k"], k=t["k"] * (1 - c0 ** 2),
                          rule=f"restricted bending: angle of dihedral {'-'.join(str(b + 1) for b in q)}, cosine-harmonic reaches "
                               f"180 deg at {barrier / kT:.2f} kT (below {REB_BARRIER_KT:g} kT); k_cosine {t['k']:.2f}, k_ReB = k_cosine sin2 theta0")
@@ -544,6 +587,13 @@ def _restricted_bending_impropers(terms, dropped, kT, R, w, temperature, group_o
             c0 = math.cos(math.radians(t["theta0"]))
             barrier, end = min((0.5 * t["k"] * (1 + c0) ** 2, 180), (0.5 * t["k"] * (1 - c0) ** 2, 0))
             name = '-'.join(str(b + 1) for b in q)
+            if _reb_degenerate(t["theta0"]):
+                if new:       # a cosine-harmonic minimum at the singular end would pull the angle into it
+                    dropped.append(dict(kind="angle", beads=list(trip), reason=(
+                        f"angle of improper {name} not written: fitted theta0 {t['theta0']:.1f} deg at the singular end, "
+                        f"so ReB would be a zero term (k sin2 theta0) and cosine-harmonic would pull the angle into it"),
+                        theta0=t["theta0"], k=t["k"]))
+                continue
             if barrier < REB_BARRIER_KT * kT:
                 t.update(funct=10, k_cosine=t["k"], k=t["k"] * (1 - c0 ** 2),
                          rule=f"restricted bending: angle of improper {name}, cosine-harmonic reaches "
@@ -580,7 +630,8 @@ def _dihedral_angle_notes(terms, kT):
             n["dihedrals"].append(dict(beads=[b + 1 for b in q], kind="proper" if proper else "improper"))
             if n["barrier_kT"] is None or barrier / kT < n["barrier_kT"]:
                 n.update(barrier_kT=round(barrier / kT, 2), singular_end_deg=end, k_cosine=round(k_cos, 2),
-                         k_reb=round(k_cos * (1 - c0 ** 2), 2), reb_barrier_limit_kT=REB_BARRIER_KT)
+                         k_reb=None if _reb_degenerate(t["theta0"]) else round(k_cos * (1 - c0 ** 2), 2),
+                         reb_barrier_limit_kT=REB_BARRIER_KT)
 
 
 def _within_group_plus_one(q, group_of):
