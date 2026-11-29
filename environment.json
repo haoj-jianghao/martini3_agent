@@ -50,6 +50,7 @@
     "method": "d5_opls_obc2_numpy",
     "n_conformers": 300,
     "n_samples_per_minimum": 200,
-    "hess_e_window_kcal_mol": 8.0
+    "hess_e_window_kcal_mol": 8.0,
+    "mmff_e_window_kcal_mol": 8.0
   }
 }

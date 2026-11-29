@@ -103,7 +103,8 @@ def derive_ensemble(smiles, req, md, env, T):
                                  minima=json.loads(str(z["minima"])), info=json.loads(str(z["info"])))
                 return em, t, ens, [dict(engine=t.engine, source=t.source, result=f"used; ensemble reused from {ENSEMBLE_CACHE}")]
         ens = d5_ensemble(smiles, n_conf=b["n_conformers"], temperature=T, n_samples=b["n_samples_per_minimum"],
-                          seed=env["random_seed"], energy_model=em, hess_e_window=b["hess_e_window_kcal_mol"])
+                          seed=env["random_seed"], energy_model=em, hess_e_window=b["hess_e_window_kcal_mol"],
+                          mmff_e_window=b.get("mmff_e_window_kcal_mol"))
         cache.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(cache, key=key, xyz_nm=ens.xyz_nm, weights=ens.weights, atoms=json.dumps(ens.atoms),
                             minima=json.dumps(ens.minima, default=_jsonable), info=json.dumps(ens.info, default=_jsonable))

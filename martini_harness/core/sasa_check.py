@@ -138,7 +138,7 @@ def regenerate_atoms(md, out, req, bonded):
     b = C.ENV["bonded"]
     ens = d5_ensemble(req["original_smiles"], n_conf=b["n_conformers"], temperature=bonded["temperature_K"],
                       n_samples=b["n_samples_per_minimum"], seed=bonded["seed"], energy_model=em,
-                      hess_e_window=b["hess_e_window_kcal_mol"])
+                      hess_e_window=b["hess_e_window_kcal_mol"], mmff_e_window=b.get("mmff_e_window_kcal_mol"))
     w = ens.weights / ens.weights.sum()
     keep = np.random.default_rng(bonded["seed"]).choice(len(w), size=min(4000, len(w)), p=w)
     return ens.xyz_nm[keep]

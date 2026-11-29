@@ -25,12 +25,17 @@ SI C3-C4:
                 distance is below their Lennard-Jones sigma (Souza SI C3 p.44).
   Dihedrals     at most one per central edge, the one with the largest potential range; dropped when
                 the range is below kT, or when a flanking angle reaches BEND_LIMIT_DEG in more than
-                BEND_FRACTION of the ensemble (SI C4, angles around 180 deg).
+                BEND_FRACTION of the ensemble (SI C4, angles around 180 deg). The central edge must be a
+                covalent bead pair: no torsion over a bridge bond. A position term whose flank angle fits
+                with theta0 at 0 or 180 deg is singular and dropped (its substituent's angles are then fitted).
   Restricted    an angle of a kept proper dihedral whose cosine-harmonic potential reaches 180 deg
   bending       below REB_BARRIER_KT kT becomes ReB (funct 10, same theta0 and curvature), so it cannot
                 straighten and make the dihedral singular (Bulacu 2013). Impropers likewise, on their angles
                 outside a rigid group, with the barrier to the nearer of 0 and 180 deg; a bridge angle that has
                 no term is fitted and always added (ReB if below the barrier, cosine-harmonic otherwise).
+                A torsion's flank angle dropped because its triangle "fixes it" is fitted and added when
+                that triangle has a bond as a side. No ReB when theta0 is within REB_MIN_END_DEG of 0 or
+                180 deg (it would be a zero term). Rules and evidence: docs/bonded_stability.md.
 """
 import math
 from collections import defaultdict

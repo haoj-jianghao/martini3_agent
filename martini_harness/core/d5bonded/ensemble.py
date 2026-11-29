@@ -40,6 +40,10 @@ by refine_step_A along it both ways, re-minimized (lower end kept) and rechecked
 times; refined minima are merged again with the others. MMFF minima are never refined (baseline).
 hess_e_window (kcal/mol): minima more than this above the lowest one get no Hessian and no weight
 (saves cost for expensive models; at 300 K, 8 kcal/mol is a Boltzmann factor of ~1e-6).
+mmff_e_window (kcal/mol, external models only): unique MMFF minima more than this above the lowest MMFF minimum are
+not re-minimized with the energy model (counted in info["n_mmff_window_skipped"]). The re-minimization was 82% of the
+ensemble time; with 8 kcal/mol it is cut by 63-77%, the minima missed carry at most ~1% of the weight and the fitted
+bonded terms change by a few percent (runs/mmff_window-20261129, user decision 2026-11-29).
 
 Units: Angstrom and kcal/mol internally (RDKit); the trajectory is returned in nm.
 """
@@ -171,7 +175,7 @@ def _is_achiral(mol):
 def d5_ensemble(smiles, n_conf=300, temperature=300.0, n_samples=200, seed=20261103,
                 dielectric="distance", eps=4.0, e_tol=1e-3, rms_tol=0.1, max_torsion_std_deg=60.0,
                 max_stiff_std_A=0.3, mirror=True, return_minima_only=False, energy_model=None,
-                hess_e_window=None, refine_saddles=2, refine_step_A=0.3):
+                hess_e_window=None, refine_saddles=2, refine_step_A=0.3, mmff_e_window=None):
     """dielectric: "constant" (eps) or "distance" (eps*r, MMFF distance-dependent screening)."""
     t0 = time.perf_counter()
     kT = KB_KCAL * temperature
@@ -211,6 +215,11 @@ def d5_ensemble(smiles, n_conf=300, temperature=300.0, n_samples=200, seed=20261
         return out
     uniq = dedup(range(len(cids)))
     n_unique_mmff = len(uniq)
+    n_mmff_window_skipped = 0
+    if energy_model is not None and mmff_e_window is not None:   # only the low MMFF minima go to the energy model
+        e_low = min(energies[c] for c in uniq)
+        n_mmff_window_skipped = int(sum(energies[c] - e_low > mmff_e_window for c in uniq))
+        uniq = [c for c in uniq if energies[c] - e_low <= mmff_e_window]
     n_collapsed = 0
     if energy_model is not None:     # re-minimize the MMFF minima with the external model, merge again
         from rdkit.Geometry import Point3D
@@ -355,6 +364,7 @@ def d5_ensemble(smiles, n_conf=300, temperature=300.0, n_samples=200, seed=20261
                 n_samples_per_min=n_samples, max_torsion_std_deg=max_torsion_std_deg,
                 n_rotors=len(rotors), max_stiff_std_A=max_stiff_std_A, n_unique_mmff=n_unique_mmff,
                 energy_model=getattr(energy_model, "name", "MMFF94"), hess_e_window=hess_e_window,
+                mmff_e_window=mmff_e_window, n_mmff_window_skipped=n_mmff_window_skipped,
                 n_e_window_skipped=sum(m.get("skipped") == "e_window" for m in minima),
                 n_refined=n_refined, n_rescued=n_rescued, n_collapsed=n_collapsed,
                 n_dup_after_refine=sum(m.get("skipped") == "dup_after_refine" for m in minima),
