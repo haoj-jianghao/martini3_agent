@@ -18,10 +18,10 @@ Requirements:
   pip install "langchain>=1.5" "langgraph>=1.2" "langchain-openrouter>=0.2.9"
   ```
 - GROMACS, for the test simulations of the finished model. `environment.json` calls `gmx` on `PATH`. If your installation uses another command or path, set `gromacs_command` there.
-- An OpenRouter API key: export `OPENROUTER_API_KEY`, or put a line `OPENROUTER_API_KEY=...` in a `.env` file in the repository root. `.env` is git-ignored; keep it out of version control. A key exported only in `~/.bashrc` may not reach a non-interactive shell, so use `.env` or `bash -ic '...'` in that case.
+- An OpenRouter API key: export `OPENROUTER_API_KEY=YOUR_OPENROUTER_APIKEY`
 
 Configuration:
-- `environment.json` holds the paths to the bundled references and force-field files (resolved relative to its own directory), the GROMACS command, the random seed and the stage-4 settings. It works unchanged for a checkout of this repository.
+- `environment.json` holds the paths to the bundled references and force-field files (resolved relative to its own directory), the GROMACS command, the random seed and some MD settings.
 - `config/*.json` choose the LLM for each agent node, plus the limits:
   - `config/haiku.json`: `anthropic/claude-haiku-5.5`.
   - `config/luna.json`: `openai/gpt-6-luna`, at 20 requests a minute.
@@ -32,7 +32,7 @@ Configuration:
 
 ## Running
 
-Run from the repository root, with the interpreter above. Each molecule needs its SMILES and an all-atom OPLS-AA topology in GROMACS format (`.top`, or a self-contained `.itp`), for example from LigParGen. `#include` files are expanded. The harness checks that the topology matches the SMILES before it starts.
+Run from the repository root, with the interpreter above. Each molecule needs its SMILES and an all-atom OPLS-AA topology in GROMACS format (`.top`, or a self-contained `.itp`), which can be obtained using LigParGen. `#include` files are expanded.
 
 ```bash
 # Build one molecule (cyclohexanone with Haiku 5.5: about 70 s and cost around $2 cents)
@@ -41,7 +41,7 @@ python -m martini_harness.cli run --config config/haiku.json --label haiku55 \
 
 ```
 
-`--id` names the molecule folder and the model, `--label` prefixes the run folder (default `llm` or `replay`), and `--runs-root` puts runs somewhere other than `runs/`.
+`--id` names the molecule folder and the model, `--label` prefixes the run folder.
 
 Each run writes `runs/<label>-<UTC>/<ID>/`. The model is in `model/`: `molecule.itp`, `molecule.gro` and a drawing of the mapping (`mapping.svg`). 
 
@@ -54,7 +54,7 @@ The run ends with a status line:
 
 ## References for the agents and the harness
 
-All references are bundled under `references/`. Runs read only these files and the prepared indexes built from them.
+All references are under `references/`. Runs read only these files and the prepared indexes built from them.
 
 - **Force field:** Martini 3.0.0 force-field files (core, solvents, ions), Martini water coordinates, and the production `.mdp` settings.
 - **Reference models (mapping and typing precedents):**
@@ -69,5 +69,5 @@ All references are bundled under `references/`. Runs read only these files and t
 
 ## Limits of this version
 
-- One molecule per command.
-- An all-atom OPLS-AA topology must be supplied for each molecule. It can be obtained using LigParGen. Currently, only OPLS force field is supported for the all atom representation. 
+- One molecule per run.
+- An all-atom OPLS-AA topology must be supplied for each molecule. It can be obtained using LigParGen. Currently, only OPLS force field is supported. 
