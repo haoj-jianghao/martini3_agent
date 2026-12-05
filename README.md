@@ -6,6 +6,8 @@ The harness builds candidate mapping partitions by exact-cover search over beads
 
 After mapping and typing are done, the bonded parameters are determined by Boltzmann inversion of an atomistic 500-ps MD trajectory, which gives a simulation-ready GROMACS topology. A repair agent acts only if a GROMACS test run fails.
 
+An open-router API key is needed to run the workflow (see more in Setup). A free model such as nvidia/nemotron, which has per-minute/per-day limits, can be used (still requires an API key). Since LLM agents are only asked to select mapping and typing, lower cost models such as GPT6-Luna or Claude-Haiku-5.5 are sufficient. On most of the molecules tested, the cost to parameterize a molecular model using GPT6-Luna is around $0.02. 
+
 ## Setup
 
 Requirements:
