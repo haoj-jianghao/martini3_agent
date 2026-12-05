@@ -15,7 +15,6 @@ Requirements:
   conda activate martini
   pip install "langchain>=1.5" "langgraph>=1.2" "langchain-openrouter>=0.2.9"
   ```
-  Everything runs in this one interpreter. Each run records it in `manifest.json` (`software.python`) and uses it in its `reproduce` command.
 - GROMACS, for the test simulations of the finished model. `environment.json` calls `gmx` on `PATH`. If your installation uses another command or path, set `gromacs_command` there.
 - An OpenRouter API key: export `OPENROUTER_API_KEY`, or put a line `OPENROUTER_API_KEY=...` in a `.env` file in the repository root. `.env` is git-ignored; keep it out of version control. A key exported only in `~/.bashrc` may not reach a non-interactive shell, so use `.env` or `bash -ic '...'` in that case.
 
