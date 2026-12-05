@@ -1060,7 +1060,7 @@ def cmd_test(a):
             exe['steps'].append(st)
             continue
         args = GMX + ['grompp', '-f', mdp, '-c', conf, '-p', 'system.top', '-o', f'{name}.tpr', '-po', f'{name}_out.mdp',
-                      '-pp', f'{name}_processed.top', '-maxwarn', '0']
+                      '-maxwarn', '0']
         if cpt:
             args += ['-t', cpt]
         rc1, so1, se1 = run_cmd(md, args, td, f'grompp_{name}')
@@ -1132,12 +1132,6 @@ def cmd_test(a):
 
 
 # ---------------------------------------------------------------- finalize
-def file_hashes(root, sub):
-    out = {}
-    for p in sorted((root / sub).rglob('*')):
-        if p.is_file():
-            out[str(p.relative_to(root))] = sha256(p)
-    return out
 
 
 def harness_provenance():
@@ -1305,16 +1299,6 @@ def cmd_finalize(a):
     }
     wjson(md / 'manifest.json', man)
     write_report(md, req, des, mp, par, ana, val, man, exe, bonded)
-    # baseline freeze
-    bl = md / 'baseline'
-    if bl.exists():
-        shutil.rmtree(bl)
-    for sub in ('input', 'decisions', 'model'):
-        shutil.copytree(md / sub, bl / sub)
-    for f in ('validation.json', 'manifest.json', 'report.md'):
-        shutil.copy(md / f, bl / f)
-    hashes = file_hashes(md, 'baseline')
-    wjson(md / 'baseline_hashes.json', {'frozen_utc': now(), 'files': hashes})
     print('finalize', req['molecule_id'], status, 'provisional', provisional_types)
 
 
@@ -1417,7 +1401,7 @@ def write_report(md, req, des, mp, par, ana, val, man, exe, bonded):
     for d in des.get('limitations', []):
         R.append(f'- {d}')
     R.append('')
-    R.append('Files: `model/molecule.itp`, `model/molecule.gro`, `model/mapping.svg`, `decisions/*.json`, `test/` (system.top, MDPs, logs, trajectories), `manifest.json`, `validation.json`, `baseline/` (frozen, hashes in `baseline_hashes.json`).')
+    R.append('Files: `model/molecule.itp`, `model/molecule.gro`, `model/mapping.svg`, `decisions/*.json`, `input/`, `logs/`, `manifest.json`, `validation.json`. After a run that reaches execution_checked, the working folders (`test/`, `sasa/`, `multi_seed/`, `research/`, `harness/`) are removed; their results are in `validation.json` and `manifest.json`.')
     (md / 'report.md').write_text('\n'.join(R) + '\n')
 
 

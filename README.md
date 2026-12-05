@@ -9,9 +9,9 @@ After mapping and typing are done, the bonded parameters are determined by Boltz
 ## Setup
 
 Requirements:
-- Python 3.12 with RDKit, NumPy, SciPy, `langchain` 1.5, `langgraph` 1.2 and `langchain-openrouter` 0.2.9. For example:
+- Python 3.12 with RDKit, NumPy, SciPy, tqdm, `langchain` 1.5, `langgraph` 1.2 and `langchain-openrouter` 0.2.9. For example:
   ```bash
-  conda create -n martini -c conda-forge python=3.12 rdkit numpy scipy
+  conda create -n martini -c conda-forge python=3.12 rdkit numpy scipy tqdm
   conda activate martini
   pip install "langchain>=1.5" "langgraph>=1.2" "langchain-openrouter>=0.2.9"
   ```
@@ -51,12 +51,27 @@ python -m martini_harness.cli graph
 
 `--id` names the molecule folder and the model, `--label` prefixes the run folder (default `llm` or `replay`), and `--runs-root` puts runs somewhere other than `runs/`.
 
-Each run writes `runs/<label>-<UTC>/<ID>/`. The model is in `model/`: `molecule.itp`, `molecule.gro` and a drawing of the mapping (`mapping.svg`). The GROMACS test system is in `test/`. `report.md` summarizes the decisions and checks. `harness/` holds the run's logs: `events.log` has one line per node, and `trace.jsonl` has every model and tool call.
+Each run writes `runs/<label>-<UTC>/<ID>/`. The model is in `model/`: `molecule.itp`, `molecule.gro` and a drawing of the mapping (`mapping.svg`). A successful run (`execution_checked`) leaves only its results:
+- `model/`: the model.
+- `report.md`: a readable summary of the decisions and every check.
+- `validation.json`: every check, including the multi-seed GROMACS runs and the SASA comparison.
+- `decisions/`: the design and bonded records. `decisions/design_log.jsonl` is what `cli replay` reads.
+- `input/`: the prepared molecule and the supplied topology.
+- `manifest.json`: provenance, plus the run summary with its model usage (`harness_run`).
+- `logs/`: the output of each GROMACS and stage-4 command, the run's event log (`events.log`, one line per node) and the report node's summary (`final_message.md`).
+
+The working folders are removed at the end of a successful run: the GROMACS test runs (`test/`, `multi_seed/`, `sasa/`), the atomistic ensemble (`research/`) and the run's own records (`harness/`: every model and tool call, and the agent transcripts). A run that ends otherwise keeps them for diagnosis; `harness/events.log` has one line per node and `harness/trace.jsonl` every model and tool call.
+
+At the end, the terminal shows the status, the model usage and the paths of the results.
 
 The run ends with a status line:
 - `execution_checked`: the model passed the GROMACS tests.
 - `preprocessed`: the model was built, but a check did not pass.
 - `blocked`: no model could be built. The reason is in `report.md`.
+
+After the status line, the run prints its model usage: calls, input and output tokens, and the cost OpenRouter reported, per model. The same numbers are saved in `manifest.json` (`harness_run.model_usage`) after a successful run, and in `harness/run.json` otherwise.
+
+The research step builds the atomistic ensemble (see below), which can take a few minutes for a large molecule. A progress bar shows it on the terminal.
 
 The CLI exits 0 even when the run ends `blocked` or a node fails, so read the status line and `harness/events.log`.
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -27,6 +28,7 @@ from pathlib import Path
 from .config import load_config
 from .graph import build_graph
 from .nodes import Pipeline
+from .trace import format_usage, usage_summary
 
 
 def _utc() -> str:
@@ -79,13 +81,35 @@ def run(args, mode: str) -> int:
                 log.flush()  # so the log can be followed while the run goes on
     log.close()
     final = app.get_state(cfgrun).values
+    usage = usage_summary(moldir / "harness/trace.jsonl")
     info.update({"finished_utc": _utc(), "wall_s": round(time.monotonic() - t0), "status": final.get("status"),
-                 "repairs": final.get("repairs", 0)})
+                 "repairs": final.get("repairs", 0), "model_usage": usage})
     if mode == "replay" and args.compare:
         info["replay_comparison"] = compare_designs(moldir / "decisions/design.json", Path(args.compare))
-        print(json.dumps(info["replay_comparison"], indent=1))
+        print(f"replay: identical decisions: {info['replay_comparison'].get('identical_decisions')} (details: replay_comparison in the run record)")
     (moldir / "harness/run.json").write_text(json.dumps(info, indent=1))
-    print(f"\nstatus: {final.get('status')}   ({info['wall_s']} s)\nfinal message: {moldir / 'harness/final_message.md'}")
+    msg = moldir / "harness/final_message.md"
+    if final.get("status") == "execution_checked":
+        # a successful run keeps its results, not its working records: the run summary moves into manifest.json, the
+        # event log and the report node's message into logs/, and harness/ (trace, transcripts, state) is removed
+        man_path = moldir / "manifest.json"
+        if man_path.exists():
+            man = json.loads(man_path.read_text())
+            man["harness_run"] = info
+            man_path.write_text(json.dumps(man, indent=1) + "\n")
+        (moldir / "logs").mkdir(exist_ok=True)
+        for f in ("events.log", "final_message.md"):
+            if (moldir / "harness" / f).exists():
+                shutil.move(str(moldir / "harness" / f), str(moldir / "logs" / f))
+        shutil.rmtree(moldir / "harness")
+        where = [("model", moldir / "model"), ("report", moldir / "report.md"),
+                 ("summary", moldir / "logs/final_message.md"),
+                 ("logs", moldir / "logs"), ("run record", f"{moldir / 'manifest.json'} (harness_run)")]
+    else:
+        where = [("report", moldir / "report.md"), ("summary", msg), ("events", moldir / "harness/events.log"),
+                 ("trace", moldir / "harness/trace.jsonl"), ("logs", moldir / "logs")]
+    print(f"\nstatus: {final.get('status')}   ({info['wall_s']} s)\n{format_usage(usage)}\n"
+          f"results in {moldir}\n" + "\n".join(f"  {k + ':':<12}{v}" for k, v in where))
     return 0
 
 

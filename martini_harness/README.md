@@ -188,10 +188,12 @@ Chat models through OpenRouter.
 | Event | Recorded |
 | --- | --- |
 | `model_start` | Number of messages and characters sent |
-| `model_end` | The model that answered, provider, finish reason, token usage, the tool calls requested with their arguments, the first 2,000 characters of text |
+| `model_end` | The model that answered, provider, finish reason, token usage, the cost OpenRouter billed (`cost_usd`), the tool calls requested with their arguments, the first 2,000 characters of text |
 | `model_error` | Exception type and message (timeouts, 429 rate limits) |
 | `tool_start` / `tool_end` / `tool_error` | Tool name, input, and the first 3,000 characters of output |
 | `agent_error` | Written by `Pipeline.run_agent` when an agent fails as a whole |
+
+**`usage_summary(path)`** adds up the `model_end` records of a trace: calls, input, output, reasoning and cached tokens, and cost, per model and in total. `cli run` prints it with **`format_usage`** at the end of a run and saves it in `run.json` (`model_usage`), which a successful run copies into `manifest.json` (`harness_run`).
 
 The machine's clock can jump by about 2 hours (WSL2), so order records by file position, not by time.
 
@@ -236,9 +238,9 @@ Deterministic nodes (each returns a partial state update):
 | `typing_gate` | `design check` (exit 0 means complete) | Feedback is the check's list of what is missing |
 | `bonded_build` | Stages `bonded` and `build`; reads `test/static_checks.json` | `stage_failed="bonded"` (with `bonded_failure.json`) or `"build"` (with the failed static checks); the event line shows `bonded.json` flags |
 | `test` | Stage `test` with `random_seed`; on a failure again with `random_seed` + 1 and + 2 (`cgbuild.TEST_RETRY_SEEDS`); writes `test/retries.json` | Passes if every stage passes with one of the seeds (a later seed adds a flagged marginal-stability check at finalize); otherwise `stage_failed="test"` |
-| `finalize` | Stage `finalize`; `multi_seed_check.check` into `multi_seed/` if a model exists; `sasa_check.check` into `sasa/` if the ensemble exists | `status` from `validation.json` |
+| `finalize` | Stage `finalize`; `multi_seed_check.check` into `multi_seed/` if a model exists; `sasa_check.check` into `sasa/` if the ensemble exists; `record_extra_checks` copies both results into `validation.json` and `report.md`; `prune_outputs` removes the working folders (after `execution_checked`: `test/`, `sasa/`, `multi_seed/`, `research/`, `test_attempts/`, `bonded/*.npz`; otherwise only the SASA work folders and passing seed folders) | `status` from `validation.json` |
 | `replay` | Replay mode only: re-issues each command of a recorded `design_log.jsonl` (except `init`) through the same design tools, keeping only arguments the tool's schema knows | Counts commands and errors; `check` failures are expected mid-log and not counted |
-| `report` | Gathers events, status, last failure, `report.md`, `multi_seed/results.json`, `sasa/summary.json` and `bonded.json` flags. In LLM mode (with `run_report_agent`) the report model writes the final message from these records only; otherwise the records are the message | Writes `harness/final_message.md` |
+| `report` | Gathers events, status, last failure, `report.md` (which ends with the multi-seed and SASA results) and `bonded.json` flags. In LLM mode (with `run_report_agent`) the report model writes the final message from these records only; otherwise the records are the message | Writes `harness/final_message.md` |
 
 Agent nodes build a task message and call `run_agent`:
 
@@ -292,7 +294,9 @@ The command line (`python -m martini_harness.cli ...`).
 2. Builds the pipeline and graph and writes `harness/graph.mmd`.
 3. Writes `harness/run.json`: config path, models per node, fallbacks, limits and molecule.
 4. Streams the graph with `stream_mode="updates"`. Each node's update is saved as `harness/state/NN_<node>.json`, and its `events` lines are printed and appended to `harness/events.log` with elapsed seconds.
-5. Adds the finish time, wall time, status, repairs and (for replay) the comparison to `run.json`.
+5. Adds the finish time, wall time, status, repairs, model usage (`trace.usage_summary`) and (for replay) the comparison to `run.json`.
+6. After `execution_checked`: copies `run.json` into `manifest.json` (`harness_run`), moves `events.log` and `final_message.md` into `logs/` and removes `harness/`.
+7. Prints the status, the model usage and the paths of the results (model, report, summary, logs).
 
 It returns 0 whatever the status; an exception that escapes a node (a bug outside `runner.call`) ends the process with a traceback.
 

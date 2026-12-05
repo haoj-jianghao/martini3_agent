@@ -20,11 +20,23 @@ B: velocity kick, A: drift, O: Ornstein-Uhlenbeck (Langevin, friction gamma) - B
 
 Units: nm, ps, amu, kJ/mol (1 kJ/mol/nm / amu = 1 nm/ps^2).
 """
+import sys
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
+from tqdm import tqdm
 
 from .aabonded.energy import ACE_ENERGY, ACE_PROBE, OBC, ONE_4PI_EPS0, OplsObc2
+
+
+def progress_bar(iterable=None, show=True, **kw):
+    """A tqdm bar on stderr, so the user sees that a long step is running (stdout is the tool output). Shown only on
+    a terminal; timed with the monotonic clock, because the wall clock can jump (WSL)."""
+    bar = tqdm(iterable, file=sys.stderr, leave=False, disable=None if show else True, **kw)
+    bar._time = time.monotonic
+    bar.start_t = bar.last_print_t = time.monotonic()
+    return bar
 
 KB = 0.0083144626  # kJ mol-1 K-1
 
@@ -217,8 +229,10 @@ def hmr_masses(top, h_mass=4.0):
 
 
 def run_md(model, x0, temperature, equil_ps, prod_ps, save_ps, seed, dt_inner_ps=0.001, n_inner=4,
-           friction_per_ps=1.0, h_mass=4.0, slow_dtype=np.float32, log=None):
+           friction_per_ps=1.0, h_mass=4.0, slow_dtype=np.float32, log=None, progress=True):
     """Langevin r-RESPA MD of R replicas.
+
+    progress: a tqdm bar on stderr while the MD runs (shown only on a terminal; stdout is the tool output).
 
     model: OplsObc2 (obc2); x0: [R, N, 3] start coordinates (nm, topology order), ideally minimized.
     Returns dict(frames [R, F, N, 3] float32 nm, temperature_K [R] mean kinetic temperature over production,
@@ -263,18 +277,26 @@ def run_md(model, x0, temperature, equil_ps, prod_ps, save_ps, seed, dt_inner_ps
         v -= 0.5 * Dt * gs * inv_m
         return ef + es, ke
 
-    for s in range(n_equil):
-        outer()
-    for f in range(n_frames):
-        for s in range(per_save):
-            e, ke = outer()
-            ke_sum += ke; ke_n += 1
-        if not np.isfinite(x).all():
-            raise FloatingPointError(f"MD diverged at production frame {f}")
-        frames[:, f] = x
-        epot[:, f] = e
-        if log and (f + 1) % max(1, n_frames // 10) == 0:
-            log(f"frame {f + 1}/{n_frames}, T {2 * ke_sum / ke_n / (ndof * KB)}")
+    bar = progress_bar(total=round((n_equil + n_frames * per_save) * Dt, 3), show=progress,
+                       desc=f"AA ensemble MD ({R} replicas)",
+                       bar_format="{desc}: {percentage:3.0f}%|{bar}| {n:.1f}/{total:.1f} ps per replica [{elapsed}<{remaining}]")
+    try:
+        for s in range(n_equil):
+            outer()
+            bar.update(Dt)
+        for f in range(n_frames):
+            for s in range(per_save):
+                e, ke = outer()
+                ke_sum += ke; ke_n += 1
+            if not np.isfinite(x).all():
+                raise FloatingPointError(f"MD diverged at production frame {f}")
+            frames[:, f] = x
+            epot[:, f] = e
+            bar.update(per_save * Dt)
+            if log and (f + 1) % max(1, n_frames // 10) == 0:
+                log(f"frame {f + 1}/{n_frames}, T {2 * ke_sum / ke_n / (ndof * KB)}")
+    finally:
+        bar.close()
     T_mean = 2 * ke_sum / ke_n / (ndof * KB)
     info = dict(engine="obc2md (NumPy r-RESPA Langevin)", replicas=R, temperature_K=temperature, dt_inner_fs=dt * 1000,
                 n_inner=n_inner, dt_outer_fs=Dt * 1000, friction_per_ps=friction_per_ps, h_mass_amu=h_mass,
@@ -327,7 +349,7 @@ def _torsion_cis(x, q):
     return bool(abs(np.degrees(np.arctan2(np.linalg.norm(b2) * b1 @ n, m @ n))) < 90)
 
 
-def select_starts(smiles, energy, n=8, seed=20261203, n_embed=50, pool=12, rms_dup_A=0.5):
+def select_starts(smiles, energy, n=8, seed=20261203, n_embed=50, pool=12, rms_dup_A=0.5, progress=True):
     """n start conformers for MD: low OPLS/OBC2 energy, one state of every slow isomer.
 
     ETKDGv3 (n_embed, seed) + MMFF94 minimization; duplicates (heavy-atom RMSD < rms_dup_A) removed; the pool
@@ -352,7 +374,7 @@ def select_starts(smiles, energy, n=8, seed=20261203, n_embed=50, pool=12, rms_d
             break
     tors = slow_isomer_torsions(mol)
     mins = []
-    for c in uniq:
+    for c in progress_bar(uniq, show=progress, desc="AA ensemble starts (OPLS/OBC2 minimization)", unit="conformer"):
         x = energy.minimize(mol.GetConformer(c).GetPositions())
         mins.append(dict(x=x, e=float(energy.energy(x)), state=tuple(_torsion_cis(x, q) for _, q in tors)))
     mins.sort(key=lambda m: m["e"])
@@ -410,7 +432,8 @@ def obc2_ensemble(smiles, model, perm, temperature, seed, n_replicas=8, prod_ps_
     perm = np.asarray(perm, int)
     mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
     energy = NumpyEnergy(model, perm, "OPLS-AA + GBSA-OBC2 (obc2md starts)")
-    x_rd, starts = select_starts(smiles, energy, n=n_replicas, seed=seed, n_embed=start_n_embed, pool=start_pool)
+    x_rd, starts = select_starts(smiles, energy, n=n_replicas, seed=seed, n_embed=start_n_embed, pool=start_pool,
+                                 progress=md.get("progress", True))
     out = run_md(model, x_rd[:, perm] / 10.0, temperature, equil_ps=equil_ps, prod_ps=prod_ps_total / n_replicas,
                  save_ps=save_ps, seed=seed, **md)
     fr = out["frames"].reshape(-1, model.top.n, 3).astype(float)

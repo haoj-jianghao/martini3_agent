@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import operator
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any, TypedDict
@@ -69,6 +70,85 @@ AGENT_TOOLS = {
     "repair": (["atoms", "open", "annotate", "match", "evidence", "propose", "choose", "bead", "vsite", "hydrogens", "note", "show",
                 "check"], True, True),
 }
+
+
+def record_extra_checks(moldir: Path) -> None:
+    """Copy the results of the checks that run after `cgbuild finalize` (multi-seed EM/eq1/eq2, SASA against the
+    atomistic ensemble) into validation.json and report.md, so they outlive their working folders."""
+    md = Path(moldir)
+    val = _rjson(md / "validation.json")
+    if not isinstance(val, dict):
+        return
+    lines = []
+    seeds = _rjson(md / "multi_seed/results.json")
+    if isinstance(seeds, dict) and seeds:
+        runs = [r for v in seeds.values() for r in v]
+        val["multi_seed"] = {"stages": "em, eq1, eq2", "seeds": runs, "all_ok": all(r.get("result") == "ok" for r in runs)}
+        lines.append("- Multi-seed EM, eq1 and eq2: " + "; ".join(
+            f"seed {r['seed']} {r['result']} ({r.get('lincs_warnings', 0)} LINCS warnings)" for r in runs))
+    sasa = _rjson(md / "sasa/summary.json")
+    mols = (sasa or {}).get("molecules") or []
+    if mols:
+        m = mols[0]
+        val["sasa_check"] = {k: m.get(k) for k in ("aa_nm2", "aa_sd", "mapped_nm2", "mapped_sd", "difference_pct",
+                                                   "difference_sd_pct", "band", "flags", "n_frames", "error")
+                             if k in m}
+        if "error" in m:
+            lines.append(f"- SASA against the atomistic ensemble: failed ({m['error']})")
+        else:
+            lines.append(f"- SASA against the atomistic ensemble: mapped {m.get('mapped_nm2')} nm2, atomistic "
+                         f"{m.get('aa_nm2')} nm2, difference {m.get('difference_pct')} % ({m.get('band')})")
+    if not lines:
+        return
+    (md / "validation.json").write_text(json.dumps(val, indent=1) + "\n")
+    rep = md / "report.md"
+    if rep.exists():
+        rep.write_text(rep.read_text().rstrip("\n") + "\n\n## Checks after finalize\n\n" + "\n".join(lines) + "\n")
+
+
+def prune_outputs(moldir: Path, success: bool) -> str:
+    """Remove working files once finalize has read them (record_extra_checks first); returns an event line.
+
+    After a run that reaches execution_checked: the working folders test/, sasa/, multi_seed/, research/ (the
+    atomistic ensemble cache), test_attempts/ and bonded/*.npz (ensemble frames). harness/ goes later, in the CLI, after
+    the report node and the usage summary. A run that ends otherwise keeps them for diagnosis, except the SASA
+    check's GROMACS working folders (sasa/summary.json stays) and the folders of multi-seed runs that passed
+    (results.json and any failed seed's folder stay)."""
+    md = Path(moldir)
+    gone: list[str] = []
+
+    def rm(p: Path) -> None:
+        if p.is_dir():
+            shutil.rmtree(p)
+        elif p.exists():
+            p.unlink()
+        else:
+            return
+        gone.append(str(p.relative_to(md)))
+
+    if success:
+        for d in ("test", "sasa", "multi_seed", "research", "test_attempts"):
+            rm(md / d)
+        for p in (md / "bonded").glob("*.npz"):       # bonded/opls-ff-gen/ (a generated AA topology) stays
+            rm(p)
+        if (md / "bonded").is_dir() and not any((md / "bonded").iterdir()):
+            (md / "bonded").rmdir()
+        return f"cleanup: removed {len(gone)} working folders"
+    for p in (md / "sasa").glob("*"):
+        if p.is_dir():
+            rm(p)
+    seeds = _rjson(md / "multi_seed/results.json") or {}
+    for runs in seeds.values() if isinstance(seeds, dict) else []:
+        for r in runs:
+            if r.get("result") == "ok":
+                for d in (md / "multi_seed").glob(f"*/*/seed{r['seed']}"):
+                    rm(d)
+    for d in sorted((md / "multi_seed").glob("*/*"), reverse=True):     # empty <label>/<id> folders left behind
+        if d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
+            if not any(d.parent.iterdir()):
+                d.parent.rmdir()
+    return f"cleanup: removed {len(gone)} working files and folders (run not execution_checked: intermediates kept)"
 
 
 class Pipeline:
@@ -194,8 +274,10 @@ class Pipeline:
             return {"stage_failed": "build", "failure": _clip(txt, 6000),
                     **self._event(f"build: {len(fails)} static check(s) failed")}
         bonded = _rjson(self.moldir / "decisions/bonded.json") or {}
-        flags = bonded.get("flags")
-        return {"stage_failed": "", "failure": "", **self._event(f"bonded + build: ok; bonded flags: {flags}")}
+        flags = sorted({f.get("flag", "?") if isinstance(f, dict) else str(f) for f in bonded.get("flags") or []})
+        return {"stage_failed": "", "failure": "",
+                **self._event("bonded + build: ok" + (f"; bonded flags: {', '.join(flags)} (decisions/bonded.json)"
+                                                     if flags else ""))}
 
     def test(self, s: MolState) -> dict:
         """GROMACS checks. The test is not deterministic (thread-parallel sums), so a failure is run again with
@@ -232,7 +314,10 @@ class Pipeline:
             m = call(self.moldir, sasa_check.check, self.moldir / "sasa", [self.moldir], tag="sasa")
             ev.append(f"sasa: exit {m.code}")
         val = _rjson(self.moldir / "validation.json") or {}
-        return {"status": val.get("status", s.get("status") or "not_finalized"), "events": ev}
+        status = val.get("status", s.get("status") or "not_finalized")
+        record_extra_checks(self.moldir)
+        ev.append(prune_outputs(self.moldir, status == "execution_checked"))
+        return {"status": status, "events": ev}
 
     # ------------------------------------------------------------ agent nodes
     def _fb(self, s: MolState) -> str:
@@ -322,8 +407,7 @@ class Pipeline:
 
     def report(self, s: MolState) -> dict:
         md = self.moldir
-        parts = {"report.md": (md / "report.md"), "bonded flags": None, "multi_seed": md / "multi_seed/results.json",
-                 "sasa": md / "sasa/summary.json"}
+        parts = {"report.md": (md / "report.md")}      # it ends with the multi-seed and SASA results (record_extra_checks)
         rec = [f"Pipeline events:\n" + "\n".join(s.get("events", [])), f"Status: {s.get('status')}",
                f"Repairs: {s.get('repairs', 0)}"]
         if s.get("failure"):
@@ -349,4 +433,4 @@ class Pipeline:
             text = records
         (md / "harness").mkdir(exist_ok=True)
         (md / "harness/final_message.md").write_text(text + "\n")
-        return {"final_message": text, **self._event("report: written to harness/final_message.md")}
+        return {"final_message": text, **self._event("report: final message written")}
