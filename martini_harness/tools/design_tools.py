@@ -139,8 +139,8 @@ SPECS = [
     ("evidence", EvidenceArgs, "Per bead: rung-1 precedents and the Souza SI Table 24/25 rows (or Tables 17-19) that apply, with citations."),
     ("shortlist", ProposeArgs, "The pipeline records its supplied partitions P1-P3 and chooses P1 (no agent uses it; replay "
                                "re-runs it)."),
-    ("propose", ProposeArgs, "The partitions the pipeline supplies (P1-P3), projected from the most similar reference models, "
-                             "with their sources and SASA."),
+    ("propose", NoArgs, "The partitions the research step ranked and recorded (P1-P3), projected from the most similar "
+                        "reference models, with their sources, virtual sites and SASA; the ids are the ones design_choose takes."),
     ("candidate", CandidateArgs, "Record one mapping candidate of your own (at most three), only when the pipeline supplied "
                                  "no partition; refused if it breaks the mapping rules."),
     ("choose", ChooseArgs, "Choose one of the recorded candidates (P1-P3, supplied by the pipeline)."),

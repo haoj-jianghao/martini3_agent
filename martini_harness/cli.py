@@ -1,7 +1,7 @@
 """Command line of the harness.
 
   python -m martini_harness.cli run    --id CHXO --name cyclohexanone --smiles 'O=C1CCCCC1' --aa-topology chxo.top \
-                                       [--config config/haiku.json] [--research agent|pipeline]
+                                       [--config config/haiku.json]
   python -m martini_harness.cli replay --id CHXO --name cyclohexanone --smiles 'O=C1CCCCC1' --aa-topology chxo.top \
                                        --log path/to/design_log.jsonl [--compare path/to/design.json]
   python -m martini_harness.cli graph  [--mode llm|replay]       print the graph as Mermaid
@@ -38,8 +38,11 @@ def _utc() -> str:
 def compare_designs(new: Path, old: Path) -> dict:
     a, b = json.loads(new.read_text()), json.loads(old.read_text())
     key = lambda d: sorted((x["name"], x["type"], tuple(sorted(x["members"].items())), x["typing_ladder"]["rung_used"]) for x in d["beads"])
+    # candidates: the decision is which atoms, with which weights, from which source; recorded candidates also carry
+    # how the pipeline ranked them (exactness, size, SASA), which older recordings lack
+    cand = lambda d: [[(x["name"], x["members"], x.get("source")) for x in c["beads"]] for c in d["mapping_candidates"]]
     same = {"beads": key(a) == key(b), "chosen_candidate": a["chosen_candidate"] == b["chosen_candidate"],
-            "candidates": [c["beads"] for c in a["mapping_candidates"]] == [c["beads"] for c in b["mapping_candidates"]],
+            "candidates": cand(a) == cand(b),
             "opened": sorted(a["analogue_annotations"]) == sorted(b["analogue_annotations"]),
             "virtual_sites": a.get("virtual_sites") == b.get("virtual_sites")}
     return {"identical_decisions": all(same.values()), "fields": same,
@@ -52,14 +55,13 @@ def run(args, mode: str) -> int:
     root = Path(args.runs_root).resolve() if args.runs_root else cfg.runs_root
     moldir = (root / f"{label}-{_utc()}" / args.id).resolve()
     (moldir / "harness/state").mkdir(parents=True, exist_ok=True)
-    pipe = Pipeline(cfg, moldir, mode=mode, research=getattr(args, "research", None))
+    pipe = Pipeline(cfg, moldir, mode=mode)
     app = build_graph(pipe)
     (moldir / "harness/graph.mmd").write_text(app.get_graph().draw_mermaid())
-    nodes = ["research", "mapping", "typing", "repair", "report"]
+    nodes = ["mapping", "typing", "repair", "report"]
     info = {"started_utc": _utc(), "mode": mode, "config": str(cfg.path), "martini_env": str(cfg.martini_env),
             "models": {n: cfg.model_for(n) for n in nodes} if mode == "llm" else None,
             "fallbacks": cfg.fallbacks if mode == "llm" else None, "limits": cfg.raw["limits"],
-            "research": pipe.research_mode if mode == "llm" else None,
             "molecule": {"id": args.id, "name": args.name, "smiles": args.smiles,
                          "aa_topology": str(Path(args.aa_topology).resolve())}}
     (moldir / "harness/run.json").write_text(json.dumps(info, indent=1))
@@ -125,9 +127,6 @@ def main(argv=None) -> int:
         q.add_argument("--config")
         q.add_argument("--label", help="run folder prefix (default: llm or replay)")
         q.add_argument("--runs-root", help="where run folders are created (default: runs_root of the config)")
-        if name == "run":
-            q.add_argument("--research", choices=["agent", "pipeline"],
-                           help="research step: the deterministic pipeline step, or an LLM agent (default: `research` of the config, else pipeline)")
         if name == "replay":
             q.add_argument("--log", required=True, help="design_log.jsonl to replay")
             q.add_argument("--compare", help="design.json of the recorded run, to compare decisions")

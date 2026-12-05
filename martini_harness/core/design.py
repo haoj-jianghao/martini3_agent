@@ -8,8 +8,9 @@ and checks that the record says only what the evidence supports:
 - `open` shows a reference model bead by bead (type, member atoms, fragment signature) and records that it
   was opened, or shows a method-evidence record (MEV:...) with its source text;
 - `match` lists every indexed bead that holds exactly the same fragment as a proposed bead;
-- `propose` projects the bead memberships of the most similar reference models onto this molecule and assembles
-  candidate partitions from them (core/partition.py): the harness puts this into the mapping task;
+- `propose` shows the partitions the research step ranked and recorded (P1-P3, or the best incomplete ones when
+  none qualified), with their sources, virtual sites and SASA; it ranks nothing itself, so what it shows is what
+  `choose` resolves: the harness puts this into the mapping task;
 - `candidate` refuses a partition with a lone-atom bead, an oversized bead or a divided chemical group, unless
   `exception` cites a reference that does the same;
 - `research` opens and annotates, without an agent, the references the later steps need (sources of the
@@ -37,8 +38,8 @@ refused decision raises DesignError. `python -m martini_harness.core.design ...`
   design.py match     <moldir> --atoms 1,2,3[:w]
   design.py evidence  <moldir> [--atoms 1,2,3[:w]]
   design.py research  <moldir> [--top N] [--precedents N] [--hits N]   (the pipeline's research step)
-  design.py shortlist <moldir> [--top N]   (records P1-P3 and chooses P1, after a research agent)
-  design.py propose   <moldir> [--top N]
+  design.py shortlist <moldir> [--top N]   (records P1-P3 and chooses P1; kept for replays of older logs)
+  design.py propose   <moldir>             (after research: shows the recorded partitions)
   design.py candidate <moldir> --id ID --beads "1,2,3|4,5:0.5,6" --summary S --pros "a;b" --cons "c;d" [--exception TEXT]
   design.py choose    <moldir> --candidate ID --rationale TEXT
   design.py bead      <moldir> --name B1 --atoms 1,2,3 --rung 1 --from REF_ID:BEAD --rationale TEXT
@@ -576,12 +577,46 @@ def sasa_text(c):
     return f"SASA {s['difference_pct']:+.1f}% ({s['band']})"
 
 
+def stored_partition(c):
+    """A ranked partition (partition.assemble, design.supplied) as design.json keeps it: everything `propose` shows
+    and `choose` needs, so the partitions are ranked once, by the research step. Bead members keep string keys
+    (JSON); `view` turns them back."""
+    return {'beads': [{'name': f'B{j + 1}', 'members': {str(i): w for i, w in b['members'].items()},
+                       'source': b['source'], 'ref_type': b.get('ref_type'), 'same_fragment': b['same_fragment'],
+                       'n_precedents': b.get('n_precedents'), 'size': b.get('size')}
+                      for j, b in enumerate(c['beads'])],
+            'complete': c['complete'], 'issues': list(c['issues']),
+            'uncovered': {str(i): w for i, w in (c.get('uncovered') or {}).items()},
+            'seed': c['seed'], 'seed_similarity': c['seed_similarity'],
+            'family': c.get('family'), 'family_leader': c.get('family_leader'), 'sasa': c.get('sasa'),
+            'virtual_sites': (c.get('vsites') or {}).get('sites', []),
+            'virtual_site_check': {k: v for k, v in (c.get('vsites') or {}).items() if k != 'sites'}}
+
+
+def view(rec):
+    """A recorded partition (`stored_partition`, or a pipeline candidate in design.json) in the form the text
+    helpers (family_text, vsite_text, sasa_text) and `propose` read."""
+    v = dict(rec)
+    v['beads'] = [dict(b, members={int(i): w for i, w in b['members'].items()}) for b in rec['beads']]
+    v['uncovered'] = {int(i): w for i, w in (rec.get('uncovered') or {}).items()}
+    v['vsites'] = {**rec['virtual_site_check'], 'sites': rec['virtual_sites']} if rec.get('virtual_site_check') else None
+    if v.get('family') is None:
+        v.pop('family', None)
+    return v
+
+
 def cmd_propose(a):
-    """Candidate partitions projected from the most similar reference models (core/partition.py)."""
+    """The partitions the research step ranked and recorded (core/partition.py): the supplied P1-P3 from
+    `mapping_candidates`, or, when none qualified, the best others from `pipeline_search` (incomplete, or outside
+    the mapping rules). Nothing is
+    ranked again, so the ids shown are the ones `choose` resolves."""
     md = Path(a.moldir)
+    des = load(md)
     mol = target(md)
-    projs, cands = ranked_candidates(md, mol, a.top)
-    if not projs:
+    search = des.get('pipeline_search')
+    if search is None:
+        die('no partitions recorded yet: the research step (`design research`) ranks and records them')
+    if not search['projections']:
         print('no reference model with atom memberships shares a substructure of two or more atoms with this molecule')
         return
     t1 = [r for r in C.method_evidence() if r['id'].startswith('MEV:alessandri:T1:')]
@@ -596,17 +631,18 @@ def cmd_propose(a):
           f'Partitions that differ from a better-ranked one by at most {F.CUTOFF} bead edits (a merge or split of two '
           f'beads, a re-pairing of ring atoms) form one family with it. Shown: the best-ranked complete partition '
           f'within the rules of each of the first {N_SUPPLIED} families (with fewer families, the best-ranked variants '
-          f'follow), the ones the research step records:')
-    shown, ok = supplied(cands, mol, md)
-    if not ok:
+          f'follow), the ones the research step recorded:')
+    sup = [c for c in des['mapping_candidates'] if c.get('proposed_by') == 'pipeline']
+    shown = [(c['id'], view(c)) for c in sup] or [(f'P{k + 1}', view(c)) for k, c in enumerate(search['unqualified'])]
+    if not sup:
         print('NO complete partition within the mapping rules was found; the best incomplete ones:')
-    elif sum(c['family_leader'] for c in shown) < N_SUPPLIED:
-        print(f"The complete partitions within the rules form only {sum(c['family_leader'] for c in shown)} "
+    elif sum(bool(c['family_leader']) for _, c in shown) < N_SUPPLIED:
+        print(f"The complete partitions within the rules form only {sum(bool(c['family_leader']) for _, c in shown)} "
               f"distinct family(ies).")
-    for k, c in enumerate(shown):
+    for cid, c in shown:
         state = 'complete' if c['complete'] else f"incomplete, uncovered {P._ids(c['uncovered'])}"
         fam = family_text(c)
-        print(f"\nP{k + 1} ({state}{'; ' + fam if fam else ''}; {vsite_text(c)}; {sasa_text(c)}; started from {c['seed']}, "
+        print(f"\n{cid} ({state}{'; ' + fam if fam else ''}; {vsite_text(c)}; {sasa_text(c)}; started from {c['seed']}, "
               f"similarity {c['seed_similarity']:.2f})"
               f"{'  ISSUES: ' + '; '.join(c['issues']) if c['issues'] else ''}")
         print(f"  beads={P.spec([b['members'] for b in c['beads']])}")
@@ -624,11 +660,12 @@ def cmd_propose(a):
                 print(f"    uncovered atoms {','.join(map(str, ids))}: Table 1 building block {r['row']['group']} "
                       f"({r['row']['bead']}, {r['id']})")
     print('\nBest projection per reference (coverage = heavy-atom weight carried over):')
-    for p in sorted(projs, key=lambda p: (-p['covered'], -p['similarity']))[:6]:
+    for p in search['projections']:
         print(f"  {p['reference_id']:<24} {p['name'][:28]:<28} similarity {p['similarity']:.2f}  "
-              f"coverage {p['covered']:g}  beads {', '.join(b['source'].rsplit(':', 1)[1] for b in p['beads'])}")
-    print(f'\nThe research step records these as P1-P{len(shown)} (when complete and within the rules); the mapping step '
-          f'chooses one of them with design_choose.')
+              f"coverage {p['covered']:g}  beads {', '.join(p['beads'])}")
+    print(f'\nThe research step recorded these as {", ".join(cid for cid, _ in shown)}'
+          + (' (none complete within the rules, so none can be chosen; record partitions of your own with design_candidate)' if not sup else
+             '; the mapping step chooses one of them with design_choose.'))
 
 
 def cmd_research(a):
@@ -646,7 +683,7 @@ def cmd_research(a):
     def add(rid, why):
         if rid in ex and why not in roles.setdefault(rid, []):
             roles[rid].append(why)
-    _, ranked = ranked_candidates(md, mol, a.top)
+    projs, ranked = ranked_candidates(md, mol, a.top)
     picked = supplied(ranked, mol, md)
     cands = picked[0]
     for k, c in enumerate(cands):
@@ -692,14 +729,22 @@ def cmd_research(a):
                 mem = ','.join(f'{i}' if w == 1 else f'{i}:{w:g}' for i, w in (bd['members'] or {}).items())
                 print(f"  {bd['name']:<8} {bd['type'] or '?':<6} {bd['signature'] or '(no signature)':<22} {mem}")
         print('  why: ' + '; '.join(why))
-    print('\n' + record_supplied(des, picked))
+    print('\n' + record_supplied(des, picked, projs))
     save(md, des, 'research', vars(a))
 
 
-def record_supplied(des, picked):
+def record_supplied(des, picked, projs):
     """Record the supplied partitions (`picked` = supplied(...)) as candidates P1.. (proposed_by 'pipeline') and
     choose P1, unless a choice exists. The mapping step chooses among exactly these: `candidate` is refused once they
-    are recorded. Returns a line for the output."""
+    are recorded. Each candidate keeps all that `propose` shows (`stored_partition`); `pipeline_search` keeps the
+    best projections and, when none qualified, the best other partitions, so that nothing is ranked twice.
+    Returns a line for the output."""
+    best = sorted(projs, key=lambda p: (-p['covered'], -p['similarity']))[:6]
+    des['pipeline_search'] = {
+        'projections': [{'reference_id': p['reference_id'], 'name': p['name'], 'similarity': p['similarity'],
+                         'covered': p['covered'], 'beads': [b['source'].rsplit(':', 1)[1] for b in p['beads']]}
+                        for p in best],
+        'unqualified': [] if picked[1] else [stored_partition(c) for c in picked[0]]}
     if des['chosen_candidate']:
         return f"A candidate is already chosen ({des['chosen_candidate']}); nothing recorded."
     ok, complete = picked
@@ -710,17 +755,11 @@ def record_supplied(des, picked):
         srcs = sorted({b['source'] for b in c['beads'] if b['source']})
         exact = sum(b['same_fragment'] for b in c['beads'])
         rec = {'id': f'P{k + 1}', 'proposed_by': 'pipeline',
-               'beads': [{'name': f'B{j + 1}', 'members': {str(i): w for i, w in b['members'].items()},
-                          'source': b['source']}
-                         for j, b in enumerate(c['beads'])],
                'summary': f"projected partition {P.spec([b['members'] for b in c['beads']])} (started from {c['seed']}; "
                           f"{family_text(c)})",
                'pros': [f"{exact} of {len(c['beads'])} beads hold exactly the fragment of an indexed bead", vsite_text(c), sasa_text(c)],
-               'family': c.get('family'), 'family_leader': c.get('family_leader'),
                'cons': ([f"{len(c['beads']) - exact} bead(s) without an exact precedent"] if exact < len(c['beads']) else []),
-               'sources': srcs, 'sasa': c.get('sasa'),
-               'virtual_sites': (c.get('vsites') or {}).get('sites', []),
-               'virtual_site_check': {k: v for k, v in (c.get('vsites') or {}).items() if k != 'sites'}}
+               'sources': srcs, **stored_partition(c)}
         des['mapping_candidates'] = [x for x in des['mapping_candidates'] if x['id'] != rec['id']] + [rec]
     top = ok[0]
     des['chosen_candidate'] = des['pipeline_choice'] = 'P1'
@@ -737,13 +776,13 @@ def record_supplied(des, picked):
 
 
 def cmd_shortlist(a):
-    """Record the supplied partitions and choose P1 without opening references (after a research agent, which
-    cannot record candidates). Logged as one command, so a replay re-runs it."""
+    """Record the supplied partitions and choose P1 without opening references. Runs written while the harness
+    still had a research agent (removed 2026-12-05) logged it after that agent; kept so their logs replay."""
     md = Path(a.moldir)
     des = load(md)
     mol = target(md)
-    _, ranked = ranked_candidates(md, mol, a.top)
-    print(record_supplied(des, supplied(ranked, mol, md)))
+    projs, ranked = ranked_candidates(md, mol, a.top)
+    print(record_supplied(des, supplied(ranked, mol, md), projs))
     save(md, des, 'shortlist', vars(a))
 
 
@@ -1145,7 +1184,7 @@ def build_parser():
     q = p('evidence', cmd_evidence); q.add_argument('--atoms')
     q = p('research', cmd_research); q.add_argument('--top', type=int, default=25); q.add_argument('--precedents', type=int, default=2)
     q.add_argument('--hits', type=int, default=5)
-    q = p('propose', cmd_propose); q.add_argument('--top', type=int, default=25)
+    p('propose', cmd_propose)
     q = p('shortlist', cmd_shortlist); q.add_argument('--top', type=int, default=25)
     q = p('candidate', cmd_candidate); q.add_argument('--id', required=True); q.add_argument('--beads', required=True)
     q.add_argument('--summary', required=True); q.add_argument('--pros', required=True); q.add_argument('--cons', required=True)

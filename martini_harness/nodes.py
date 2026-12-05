@@ -36,7 +36,7 @@ class MolState(TypedDict, total=False):
     mode: str                     # "llm" or "replay"
     replay_log: str
     init_output: str
-    evidence: str                 # research agent's final answer
+    evidence: str                 # the research step's evidence blocks (design research)
     mapping_summary: str          # mapping agent's final answer
     typing_summary: str
     feedback: str                 # gate message for the agent that is sent back
@@ -59,7 +59,6 @@ def _clip(s: str, n: int) -> str:
 
 AGENT_TOOLS = {
     # node: (design.py commands, reference tools?, run-file tool?)
-    "research": (["atoms", "hits", "query", "open", "annotate", "match", "note", "show"], True, False),
     # mapping and repair choose among the pipeline's partitions (P1-P3) and record no partition of their own;
     # mapping_open is the mapping node's profile when the pipeline supplied none: it records its own candidates
     "mapping": (["atoms", "hits", "open", "annotate", "match", "propose", "choose", "hydrogens", "vsite", "note", "show"],
@@ -152,16 +151,13 @@ def prune_outputs(moldir: Path, success: bool) -> str:
 
 
 class Pipeline:
-    def __init__(self, cfg: HarnessConfig, moldir: Path, mode: str = "llm", research: str | None = None):
+    def __init__(self, cfg: HarnessConfig, moldir: Path, mode: str = "llm"):
         self.cfg = cfg
         self.moldir = moldir
         self.mode = mode
         self.ctx = ToolContext(cfg, moldir, max_chars=int(cfg.raw.get("tool_output_chars", 6000)))
         self.trace_path = moldir / "harness" / "trace.jsonl"
         self.max_repairs = int(cfg.env.get("max_repair_cycles", 3))
-        self.research_mode = research or cfg.raw.get("research", "pipeline")   # "pipeline" (default) or "agent"
-        if self.research_mode not in ("agent", "pipeline"):
-            raise ValueError(f"research must be 'agent' or 'pipeline', not {self.research_mode!r}")
         configure(cfg)
         self._n = 0
 
@@ -324,23 +320,13 @@ class Pipeline:
         return f"\n\n# Feedback from the pipeline (fix this first)\n{s['feedback']}" if s.get("feedback") else ""
 
     def research(self, s: MolState) -> dict:
-        if self.research_mode == "pipeline":
-            # deterministic: open and annotate the references later steps need, record the supplied partitions
-            out = self.design("research")
-            if out.startswith("[exit"):
-                return {"status": "blocked", "failure": f"research (pipeline) failed:\n{out[:3000]}", "evidence": "",
-                        **self._event("research (pipeline): failed (blocked)")}
-            n = out.count("\n  why: ")
-            upd = {"evidence": out, **self._event(f"research (pipeline): {n} references opened and annotated")}
-        else:
-            # agent: a short first message, the atom table and the top hits only. The agent can list more with design_hits.
-            n = int(self.cfg.raw.get("research_task_hits", 15))
-            task = (f"Molecule {s['mol_id']} ({s['name']}), SMILES {s['smiles']}. `design.py init` has run.\n\n"
-                    f"# Atom table\n{self.design('atoms')}\n\n# Top {n} reference hits (design_hits lists more)\n"
-                    f"{self.design('hits', limit=n)}{self._fb(s)}")
-            ans = self.run_agent("research", task, "research_model_calls")
-            out = self.design("shortlist")                      # the supplied partitions, as in pipeline mode
-            upd = {"evidence": ans, **self._event(f"research: done; {out.strip()[:200]}")}
+        # deterministic, no agent: open and annotate the references later steps need, record the supplied partitions
+        out = self.design("research")
+        if out.startswith("[exit"):
+            return {"status": "blocked", "failure": f"research failed:\n{out[:3000]}", "evidence": "",
+                    **self._event("research: failed (blocked)")}
+        n = out.count("\n  why: ")
+        upd = {"evidence": out, **self._event(f"research: {n} references opened and annotated")}
         des = _rjson(self.moldir / "decisions/design.json") or {}
         if not des.get("pipeline_choice"):     # the mapping agent records its own partitions (profile mapping_open)
             upd["events"] = upd["events"] + ["research: no complete partition within the rules; the mapping agent records its own"]

@@ -24,6 +24,7 @@ Rank of a partition (partition.assemble, after exactness): 0 when no group needs
 with more than four ring beads has an interior bead; 1 when one has none (naproxen's perimeter pairing);
 then the band of the worst site: 'comfortable' below COMFORTABLE_NM, 'tight' below LIMIT_NM, 'fails'.
 The fail-safe for 'fails' is not designed yet (user decision 2026-11-28): such a partition only ranks lower.
+A partition whose plan cannot be computed is marked 'error' and ranks after all of them; the others keep their plans.
 """
 from itertools import combinations
 from pathlib import Path
@@ -64,7 +65,7 @@ def fused_ring_systems(mol):
 def interior_beads(E, M, system):
     """(ring beads, interior beads) of one fused ring system, 0-based; interior by majority over INTERIOR_FRAMES
     frames. E: bead centres [F, nb, 3]; M: mapping matrix [nb, atoms] (for which beads hold system atoms)."""
-    from scipy.spatial import ConvexHull
+    from scipy.spatial import ConvexHull, QhullError
     ring = [k for k in range(M.shape[0]) if M[k, sorted(system)].sum() > 0]
     if len(ring) < 4:
         return ring, []
@@ -76,7 +77,10 @@ def interior_beads(E, M, system):
         axes = np.linalg.svd(P - origin)[2][:2]
         flat = (P - origin) @ axes.T
         for n, k in enumerate(ring):
-            hull = ConvexHull(np.delete(flat, n, axis=0))
+            try:
+                hull = ConvexHull(np.delete(flat, n, axis=0))
+            except QhullError:       # the other centres are collinear: no area, so nothing lies inside it
+                continue
             if np.all(hull.equations[:, :2] @ flat[n] + hull.equations[:, 2] < -INTERIOR_TOL_NM):
                 votes[k] += 1
     return ring, [k for k in ring if votes[k] * 2 > len(frames)]
@@ -129,35 +133,43 @@ def plans(md, partitions):
     systems = fused_ring_systems(mol_h)
     out = []
     for beads in partitions:
-        des = {'beads': [{'members': {str(i): w for i, w in b.items()}} for b in beads]}
-        M = mapping_matrix(des, mol_h)
-        big = [g for g in rigid_groups(mol_h, M, np.zeros(len(beads), bool)) if len(g) > 4]
-        if not big:
-            out.append({'rank': (0, 0), 'worst_nm': None, 'band': 'none', 'interior': [], 'no_interior': False,
-                        'sites': []})
-            continue
-        E = np.einsum('ba,fai->fbi', M, frames)
-        worst, sites, interior, missing = 0.0, [], [], False
-        for g in big:
-            inner = []
-            for s in systems:
-                ring, found = interior_beads(E, M, s)
-                if set(ring) & set(g):
-                    found = [k for k in found if k in g]
-                    missing |= len(ring) > 4 and not found     # four ring beads can be the hinge themselves
-                    inner += found
-            plan = _group_plan(E, g, inner)
-            if plan is None:                     # too many interior beads to leave a hinge of four
-                worst = float('inf')
-                continue
-            worst = max(worst, plan[0])
-            sites += plan[1]
-            interior += inner
-        b = band(worst) if worst != float('inf') else 'fails'
-        out.append({'rank': (int(missing), {'comfortable': 0, 'tight': 1}.get(b, 2)),
-                    'worst_nm': None if worst == float('inf') else round(worst, 4), 'band': b,
-                    'interior': sorted(k + 1 for k in interior), 'no_interior': missing,
-                    'sites': [{'site': i + 1, 'construction': how, 'constructing': [c + 1 for c in cons],
-                               'evidence_class': 'computed', 'source': SOURCE, 'search_distance_nm': round(d, 4)}
-                              for i, how, cons, d in sorted(sites)]})
+        try:
+            out.append(_plan(beads, mol_h, frames, systems, mapping_matrix, rigid_groups))
+        except Exception as e:  # noqa: BLE001  (one partition's failure is that partition's, not the batch's)
+            out.append({'rank': (2, 3), 'error': f'{type(e).__name__}: {str(e)[:200]}', 'worst_nm': None,
+                        'band': 'error', 'interior': [], 'no_interior': False, 'sites': []})
     return out
+
+
+def _plan(beads, mol_h, frames, systems, mapping_matrix, rigid_groups):
+    """The plan of one partition (see `plans`). A partition whose plan raises gets rank (2, 3) in `plans`: after
+    every computed one, 'fails' included."""
+    des = {'beads': [{'members': {str(i): w for i, w in b.items()}} for b in beads]}
+    M = mapping_matrix(des, mol_h)
+    big = [g for g in rigid_groups(mol_h, M, np.zeros(len(beads), bool)) if len(g) > 4]
+    if not big:
+        return {'rank': (0, 0), 'worst_nm': None, 'band': 'none', 'interior': [], 'no_interior': False, 'sites': []}
+    E = np.einsum('ba,fai->fbi', M, frames)
+    worst, sites, interior, missing = 0.0, [], [], False
+    for g in big:
+        inner = []
+        for s in systems:
+            ring, found = interior_beads(E, M, s)
+            if set(ring) & set(g):
+                found = [k for k in found if k in g]
+                missing |= len(ring) > 4 and not found     # four ring beads can be the hinge themselves
+                inner += found
+        plan = _group_plan(E, g, inner)
+        if plan is None:                     # too many interior beads to leave a hinge of four
+            worst = float('inf')
+            continue
+        worst = max(worst, plan[0])
+        sites += plan[1]
+        interior += inner
+    b = band(worst) if worst != float('inf') else 'fails'
+    return {'rank': (int(missing), {'comfortable': 0, 'tight': 1}.get(b, 2)),
+            'worst_nm': None if worst == float('inf') else round(worst, 4), 'band': b,
+            'interior': sorted(k + 1 for k in interior), 'no_interior': missing,
+            'sites': [{'site': i + 1, 'construction': how, 'constructing': [c + 1 for c in cons],
+                       'evidence_class': 'computed', 'source': SOURCE, 'search_distance_nm': round(d, 4)}
+                      for i, how, cons, d in sorted(sites)]}

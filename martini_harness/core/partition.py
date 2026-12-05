@@ -301,10 +301,12 @@ def _greedy(mol, projs, n_seeds=6, precedents=None):
     order = sorted(projs, key=lambda p: (-sum(sum(b['members'].values()) for b in p['beads']), -p['similarity'], p['reference_id']))
     seen, cands = set(), []
     for seed in order[:n_seeds]:
-        total, chosen = defaultdict(float), []
+        total, chosen, taken = defaultdict(float), [], set()
         for p in [seed] + [p for p in order if p is not seed]:
             for b in p['beads']:
-                if all(total[i] + w <= 1 + 1e-6 for i, w in b['members'].items()):
+                bk = frozenset(b['members'].items())     # the same bead, projected again, is not taken twice
+                if bk not in taken and all(total[i] + w <= 1 + 1e-6 for i, w in b['members'].items()):
+                    taken.add(bk)
                     for i, w in b['members'].items():
                         total[i] += w
                     chosen.append(b)
@@ -428,10 +430,28 @@ def bead_pool(mol, projs, precedents, similarity=None, max_exact=5, max_open=4):
 COVER_SLACK = 1   # covers kept: at most this many non-exact beads more than the best cover found (alternatives)
 
 
-def cover_key(hv, cover):
-    """A cover's identity up to the molecule's symmetry: each bead as its multiset of (canonical atom rank, weight)."""
+def automorphisms(hv, cap=5000):
+    """The symmetries of the heavy-atom graph: permutations p (heavy index k -> p[k]) that keep elements, bonds and
+    each atom's symmetry class (canonical rank without tie-breaking, which also covers charge and hydrogens). The
+    identity is always first. Beyond `cap` the list is incomplete, so a few covers related by symmetry may both be
+    kept; none is lost."""
     ranks = list(Chem.CanonicalRankAtoms(hv.mol, breakTies=False))
-    return frozenset(frozenset((ranks[hv.pos[i]], round(w, 3)) for i, w in b['members'].items()) for b in cover)
+    out = [tuple(range(hv.mol.GetNumAtoms()))]
+    for m in hv.mol.GetSubstructMatches(hv.mol, uniquify=False, useChirality=False, maxMatches=cap):
+        if m != out[0] and all(ranks[j] == ranks[k] for k, j in enumerate(m)):
+            out.append(m)
+    return out
+
+
+def cover_key(hv, cover, autos=None):
+    """A cover's identity up to the molecule's symmetry: the smallest, over the molecule's automorphisms, of its
+    sorted beads, each bead its sorted (heavy index, weight) pairs. Two covers get the same key only when one
+    symmetry of the whole molecule maps one onto the other; bead sizes, repeated beads and the placement of beads
+    relative to each other are kept (a key built per atom class lost them: on cyclodecane a 3-atom and a 2-atom
+    bead looked alike, and covers no symmetry relates were merged)."""
+    autos = autos if autos is not None else automorphisms(hv)
+    beads = [[(hv.pos[i], round(w, 3)) for i, w in b['members'].items()] for b in cover]
+    return min(tuple(sorted(tuple(sorted((p[k], w) for k, w in bd)) for bd in beads)) for p in autos)
 
 
 def cover_search(mol, pool, max_steps=50000, max_covers=500, make=None, slack=COVER_SLACK):
@@ -447,13 +467,14 @@ def cover_search(mol, pool, max_steps=50000, max_covers=500, make=None, slack=CO
     `max_covers` are kept, a new cover replaces a kept one with more non-exact beads, or is skipped, and the search
     goes on. `max_steps` (calls of the search, dead ends included) is the only limit on the work."""
     hv = Heavy(mol)
-    ranks = list(Chem.CanonicalRankAtoms(hv.mol, breakTies=False))
+    autos = automorphisms(hv)
     left = {i: 1.0 for i in hv.ids}
     by_atom = {i: sorted((b for b in pool if i in b['members']),
                          key=lambda b: (not b['same_fragment'], -sum(b['members'].values())))
                for i in hv.ids}
     pool_keys = {frozenset(b['members'].items()) for b in pool}
     kept, chosen, steps = {}, [], [0]   # kept: symmetry key -> (non-exact count, cover)
+    used = set()                        # ids of the pool beads in `chosen`: a bead is used at most once
     best = [len(hv.ids)]
     nonexact = [0]
 
@@ -464,7 +485,7 @@ def cover_search(mol, pool, max_steps=50000, max_covers=500, make=None, slack=CO
         n = sum(not b['same_fragment'] for b in cover)
         if n > best[0] + slack:
             return
-        key = frozenset(frozenset((ranks[hv.pos[i]], round(w, 3)) for i, w in b['members'].items()) for b in cover)
+        key = cover_key(hv, cover, autos)
         if key in kept:
             return
         if n < best[0]:
@@ -495,13 +516,16 @@ def cover_search(mol, pool, max_steps=50000, max_covers=500, make=None, slack=CO
                     add(chosen + [filler])
         atom = min(open_, key=lambda a: sum(1 for b in by_atom[a] if fits(b)))
         for b in by_atom[atom]:
-            if fits(b):
+            # a half-weight bead fits twice, but two copies of one bead are one bead at the same place
+            if id(b) not in used and fits(b):
                 for i, w in b['members'].items():
                     left[i] -= w
                 chosen.append(b)
+                used.add(id(b))
                 nonexact[0] += not b['same_fragment']
                 search()
                 nonexact[0] -= not b['same_fragment']
+                used.discard(id(b))
                 chosen.pop()
                 for i, w in b['members'].items():
                     left[i] += w
@@ -527,9 +551,9 @@ def assemble(mol, projs, n_seeds=6, precedents=None, sasa=None, similarity=None,
     cands = []
     if precedents:
         pool = bead_pool(mol, projs, precedents, simf)
-        seen = set()
+        seen, autos = set(), automorphisms(hv)
         for cover in cover_search(mol, pool, make=bead_maker(mol, precedents, simf)):
-            key = cover_key(hv, cover)
+            key = cover_key(hv, cover, autos)
             if key in seen:
                 continue
             seen.add(key)
