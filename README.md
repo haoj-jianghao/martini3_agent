@@ -37,8 +37,7 @@ Run from the repository root, with the interpreter above. Each molecule needs it
 ```bash
 # Build one molecule (cyclohexanone with Haiku 5.5: about 70 s and cost around $2 cents)
 python -m martini_harness.cli run --config config/haiku.json --label haiku55 \
-    --id CHXO --name cyclohexanone --smiles 'O=C1CCCCC1' --aa-topology path/to/cyclohexanone.top
-
+    --id ASPR --name aspirin --smiles 'CC(=O)OC1=CC=CC=C1C(=O)O' --aa-topology path/to/aspirin.itp
 ```
 
 `--id` names the molecule folder and the model, `--label` prefixes the run folder.
