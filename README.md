@@ -66,6 +66,12 @@ All references are under `references/`. Runs read only these files and the prepa
   - Grunewald et al. 2022 (polyply), article and SI.
   - The Martini tutorial on parameterizing a new small molecule.
 
+## Octanol/water partition benchmark. 
+
+Martini 3 models were built for 40 small molecules with the harness, using GPT-6 Luna as the agent. All 40 builds passed the execution check without repairs, for a total model cost of $0.19.  Against experiment, the MAE is 0.65 log units over all 40 molecules (RMSE 0.86, R² 0.70). 
+![Calculated vs experimental logP for 40 molecules](docs/images/logp40_parity.png)
+<img src="logP40_parity.png" alt="logP parity plot, 40 molecules" width="500">
+
 ## Limits of this version
 
 - One molecule per run.
