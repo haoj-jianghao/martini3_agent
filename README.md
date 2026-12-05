@@ -54,7 +54,7 @@ The run ends with a status line:
 
 ## References for the agents and the harness
 
-All references are bundled under `references/`. Runs read only these files and the prepared indexes built from them, so nothing is downloaded.
+All references are bundled under `references/`. Runs read only these files and the prepared indexes built from them.
 
 - **Force field:** Martini 3.0.0 force-field files (core, solvents, ions), Martini water coordinates, and the production `.mdp` settings.
 - **Reference models (mapping and typing precedents):**
@@ -64,13 +64,10 @@ All references are bundled under `references/`. Runs read only these files and t
 - **Method documents:**
   - Souza et al. 2021 (Martini 3), article and SI, including the mapping rules of SI section C and the bead-type tables 17-19 and 24/25.
   - Alessandri et al. 2022 (Martini 3 small molecules), article and SI, including Table 1 building blocks.
-  - Grünewald et al. 2022 (polyply), article and SI.
+  - Grunewald et al. 2022 (polyply), article and SI.
   - The Martini tutorial on parameterizing a new small molecule.
-
-The prepared indexes in `references/index/` list each reference model with its SMILES, beads, types and atom memberships. They also hold the method records: rules and table rows, each with its exact source lines. The agents' tools search these indexes and cite them. `manifest.json` records the hashes of the indexes and of the principal simulation inputs used by each run.
 
 ## Limits of this version
 
 - One molecule per command.
-- An all-atom OPLS-AA topology must be supplied for each molecule.
-- Force-constant caps assume a 20 fs timestep. Stiff models (for example a fused saturated core with capped bonds) can fail at 40 fs.
+- An all-atom OPLS-AA topology must be supplied for each molecule. It can be obtained using LigParGen. Currently, only OPLS force field is supported for the all atom representation. 
