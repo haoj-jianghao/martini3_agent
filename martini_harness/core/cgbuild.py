@@ -40,7 +40,7 @@ RDLogger.DisableLog('rdApp.*')
 _TAUT = rdMolStandardize.TautomerEnumerator()
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-from .d5bonded.terms import SIZE_MASS, bead_masses  # noqa: E402
+from .aabonded.terms import SIZE_MASS, bead_masses  # noqa: E402
 from . import derive_bonded  # noqa: E402
 
 # Set by configure(); every path is relative to the folder of environment.json (PROJECT).
@@ -101,7 +101,7 @@ def rjson(path):
     return json.loads(Path(path).read_text())
 
 
-TERM_RULES_SOURCE = [{'path': 'martini_harness/core/d5bonded/terms.py', 'locator': 'module rules'},
+TERM_RULES_SOURCE = [{'path': 'martini_harness/core/aabonded/terms.py', 'locator': 'module rules'},
                      {'path': 'references/original/small-molecules/models/itps/opt-mono/PBEN.itp', 'locator': '[exclusions] 1 4'},
                      {'path': 'references/derived/tutorial-page.txt', 'locator': 'line 278: exclusions between all beads of a stiff molecule'}]
 
@@ -199,7 +199,7 @@ def measure(section, funct, pos):
 def supplied_topology(md, a):
     """Flatten the user's OPLS-AA topology into input/aa_topology.top, check it against the SMILES, record it.
     Any OPLS-AA engine and charge method is accepted; the file is used as given in stage 4."""
-    from .d5bonded.opls import TopologyError, check_supplied_topology, flatten_topology
+    from .aabonded.opls import TopologyError, check_supplied_topology, flatten_topology
     src = Path(a.aa_topology).expanduser().resolve()
     dest = md / 'input/aa_topology.top'
     try:
@@ -653,7 +653,7 @@ def cmd_build(a):
     for b, m in zip(des['beads'], masses):
         params.append({'term_id': f"mass_{b['name']}", 'section': 'atoms.mass', 'bead': b['name'], 'mass_amu': m,
                        'evidence_class': 'computed',
-                       'rule': 'standard size mass; virtual sites 0, their mass split equally over the real beads of the rigid group (d5bonded.terms.bead_masses)',
+                       'rule': 'standard size mass; virtual sites 0, their mass split equally over the real beads of the rigid group (aabonded.terms.bead_masses)',
                        'source': des['mass_policy']['source']})
     # --- static term checks
     keyset, dup = set(), []
@@ -1357,9 +1357,9 @@ def write_report(md, req, des, mp, par, ana, val, man, exe, bonded):
     R.append('## Bonded terms')
     R.append('')
     en, em = bonded['ensemble'], bonded['energy_model']
-    R.append(f"Derived without MD and without agent decisions. Energy model: {em['name']}. "
-             f"{en['n_conf']} conformers, {en['n_used']} minima used, effective minima {en['n_eff_minima']:.1f}, "
-             f"top weight {en['top_weight']:.2f}, {bonded['temperature_K']} K. Engines tried: "
+    R.append(f"Derived without agent decisions from {en['n_replicas']} x {en['ps_per_replica']} ps of OPLS-AA/OBC2 MD "
+             f"({en['n_frames']} frames{', mirrored' if en['mirrored'] else ''}; mean {en['temperature_mean_K']} K at "
+             f"{bonded['temperature_K']} K). Energy model: {em['name']}. Engines tried: "
              + ', '.join(f"{x['engine']} ({x['result']})" for x in em['engines_tried']) + '.')
     R.append(f"Rigid groups: {bonded['rigid_groups'] or 'none'}. Terms considered and dropped: {len(bonded['dropped'])} (reasons in `decisions/bonded.json`).")
     limited = [t for t in bonded['terms'] if t.get('fitted_before_limit') and t['section'] != 'constraints']

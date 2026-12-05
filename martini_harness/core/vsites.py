@@ -1,7 +1,7 @@
 """Virtual sites for rigid groups above four real beads: the design (which beads become sites, built from which
 beads) is chosen in the mapping step; the parameters are fitted in stage 4 (user decision 2026-11-28).
 
-A rigid group (d5bonded.terms.rigid_groups: the beads holding atoms of aromatic or all-sp2 rings, fused rings merged)
+A rigid group (aabonded.terms.rigid_groups: the beads holding atoms of aromatic or all-sp2 rings, fused rings merged)
 keeps at most four real beads; the others become virtual sites built from them (Souza SI C4 p.45, the hinge of the
 published polycyclics NAPH, ANTH, TECE, CAFF).
 
@@ -123,7 +123,7 @@ def plans(md, partitions):
     """[{rank, worst_nm, band, interior, no_interior, sites}] per partition; `sites` are design.json virtual-site
     entries (1-based beads in the partition's bead order). Uses the research ensemble (made here if missing)."""
     from .derive_bonded import mapping_matrix
-    from .d5bonded.terms import rigid_groups
+    from .aabonded.terms import rigid_groups
     from .sasa_check import research_ensemble
     mol_h, frames = research_ensemble(Path(md))
     systems = fused_ring_systems(mol_h)

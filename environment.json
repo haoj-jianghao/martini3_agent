@@ -34,7 +34,6 @@
   "max_repair_cycles": 3,
   "smoke_test_duration_ps": 100,
   "target_test_timestep_ps": 0.02,
-  "allow_aa_md_or_qm": false,
   "allow_automatic_cg_generators": false,
   "benchmark_mode": "off",
   "benchmark_root": null,
@@ -47,10 +46,15 @@
     "opls-ff-gen"
   ],
   "bonded": {
-    "method": "d5_opls_obc2_numpy",
-    "n_conformers": 300,
-    "n_samples_per_minimum": 200,
-    "hess_e_window_kcal_mol": 8.0,
-    "mmff_e_window_kcal_mol": 8.0
+    "method": "md_opls_obc2_numpy",
+    "n_replicas": 8,
+    "prod_ps_total": 500.0,
+    "save_ps": 0.5,
+    "dt_inner_fs": 1.0,
+    "n_inner": 4,
+    "h_mass_amu": 4.0,
+    "friction_per_ps": 1.0,
+    "start_n_embed": 50,
+    "start_pool": 12
   }
 }

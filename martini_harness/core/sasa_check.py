@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""SASA of a built model against its D5 atomistic ensemble. Report-only: it changes no model or status.
+"""SASA of a built model against its atomistic ensemble (the stage-4 OBC2 MD frames). Report-only: it changes no model or status.
 
-A: atoms of the D5 ensemble, Rowland-Taylor radii from the tutorial's vdwradii_AA.dat.
+A: atoms of the stage-4 ensemble, Rowland-Taylor radii from the tutorial's vdwradii_AA.dat.
 B: the same frames mapped to beads, with R/S/T radii 0.264/0.230/0.191 nm (Souza SI C3 p.42).
 Bands on B against A: pass within 5%, review to 10%, flag above 10% (tutorial section 7).
 Runs under python_command. No dynamics.
@@ -24,8 +24,6 @@ from pathlib import Path
 import numpy as np
 
 from .derive_bonded import mapping_matrix  # noqa: E402
-from .d5bonded.ensemble import d5_ensemble  # noqa: E402
-from .derive_bonded import get_topology  # noqa: E402
 from rdkit import Chem  # noqa: E402
 
 from . import cgbuild as C  # noqa: E402  (environment: C.ENV, C.ENV_PATH, C.GMX, set by cgbuild.configure)
@@ -126,22 +124,13 @@ def self_test(workdir):
 
 
 def regenerate_atoms(md, out, req, bonded):
-    """The 4000 weighted frames behind bonded/ensemble_beads.npz, by the same seed and settings."""
-    em_rec = bonded["energy_model"]
-    if ((em_rec.get("topology_source", "engine") == "engine" and em_rec["engine"] != "opls-ff-gen")
-            or "openmm" in json.dumps(bonded.get("software", {})).lower()):
-        raise RuntimeError("bonded.json predates the opls-ff-gen + NumPy energy model and has no ensemble_atoms.npz; "
+    """The frames behind bonded/ensemble_beads.npz, rebuilt by the same seed and settings (derive_ensemble)."""
+    if "MD" not in bonded.get("method", ""):
+        raise RuntimeError("bonded.json predates the OBC2 MD ensemble and has no ensemble_atoms.npz; "
                            "re-run stage 4 (cgbuild.py bonded) before the SASA check")
-    t = get_topology(req["original_smiles"], req, md if req.get("aa_topology") else out / "topology", C.ENV)
-    from .derive_bonded import energy_model
-    em = energy_model(t)
-    b = C.ENV["bonded"]
-    ens = d5_ensemble(req["original_smiles"], n_conf=b["n_conformers"], temperature=bonded["temperature_K"],
-                      n_samples=b["n_samples_per_minimum"], seed=bonded["seed"], energy_model=em,
-                      hess_e_window=b["hess_e_window_kcal_mol"], mmff_e_window=b.get("mmff_e_window_kcal_mol"))
-    w = ens.weights / ens.weights.sum()
-    keep = np.random.default_rng(bonded["seed"]).choice(len(w), size=min(4000, len(w)), p=w)
-    return ens.xyz_nm[keep]
+    from .derive_bonded import derive_ensemble, saved_frames
+    _, _, ens, _ = derive_ensemble(req["original_smiles"], req, md, C.ENV, float(bonded["temperature_K"]))
+    return ens.xyz_nm[saved_frames(ens.weights, bonded["seed"])]
 
 
 def research_ensemble(md):
@@ -156,9 +145,9 @@ def research_ensemble(md):
     mol = Chem.AddHs(Chem.MolFromSmiles(req["original_smiles"]))
     ens_file = wd / "ensemble_atoms.npz"
     if not ens_file.exists():
+        from .derive_bonded import saved_frames
         _, _, ens, _ = derive_ensemble(req["original_smiles"], req, md, C.ENV, float(C.ENV["default_temperature_K"]))
-        w = ens.weights / ens.weights.sum()
-        keep = np.random.default_rng(C.ENV["random_seed"]).choice(len(w), size=min(4000, len(w)), p=w)
+        keep = saved_frames(ens.weights, C.ENV["random_seed"])
         np.savez_compressed(ens_file, atom_xyz_nm=ens.xyz_nm[keep].astype(np.float32))
     return mol, np.load(ens_file)["atom_xyz_nm"].astype(float)      # the same float32 frames as stage 4 saves
 
@@ -240,7 +229,7 @@ def check_one(job):
                    mapped_nm2=round(float(b.mean()), 4), mapped_sd=round(float(b.std()), 4),
                    difference_pct=round(float(pct), 2), band=band(pct),
                    difference_sd_pct=round(float(100 * np.std(b - a) / a.mean()), 2),
-                   flags=sorted({f["flag"] for f in bonded["flags"]}), n_used_minima=bonded["ensemble"]["n_used"],
+                   flags=sorted({f["flag"] for f in bonded["flags"]}), n_ensemble_frames=bonded["ensemble"]["n_frames"],
                    frames_changed_fraction=round(changed, 4), mean_distance_drift_nm=round(drift, 5), cross_check=dict(atoms=ca, beads=cb),
                    settings=dict(probe_nm=PROBE, ndots=NDOTS, bead_radii_nm=BEAD_RADII, atom_radii=AA_RADII_REL,
                                  source="Souza SI C3 p.42; tutorial section 7"))

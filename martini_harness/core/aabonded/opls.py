@@ -12,7 +12,7 @@ geometry (bonding fixed) and CM1A charges. The full tool imports OpenMM only for
 Atom order is engine-defined. It is mapped onto the RDKit AddHs order by graph isomorphism, so a changed bond graph
 is an error rather than a silent mislabelling. Equivalent atoms may swap; they carry equal parameters, and
 chirality comes from the conformers, not from the force field.
-The energy model built on this topology is d5bonded/energy.py.
+The energy model built on this topology is aabonded/energy.py.
 """
 import hashlib
 import re
@@ -138,7 +138,7 @@ def flatten_topology(src, dest):
     src, dest = Path(src), Path(dest)
     lines = [x for x in _read_lines(src) if x]
     secs = [m.group(1).lower() for s in lines if (m := re.match(r"^\[\s*(\w+)\s*\]$", s))]
-    notes, head, tail = [], [f"; flattened by d5bonded.opls.flatten_topology from {src.name}"], []
+    notes, head, tail = [], [f"; flattened by aabonded.opls.flatten_topology from {src.name}"], []
     if "defaults" not in secs:
         head += ["[ defaults ]", OPLS_DEFAULTS]
         notes.append(f"no [ defaults ] in the supplied file; OPLS-AA defaults added ({OPLS_DEFAULTS})")

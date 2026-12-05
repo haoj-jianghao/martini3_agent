@@ -8,7 +8,7 @@ A third batch of ten (loperamide LOPE, glibenclamide GLIB, glimepiride GLIM, ket
 bilastine BILA, ebastine EBAS, repaglinide REPA, empagliflozin EMPA, dabigatran DABI; `runs/drug_haiku3-20261129/`)
 led to rules J3, T1, B4 and B5.
 
-## The rules as implemented (`core/d5bonded/terms.py`)
+## The rules as implemented (`core/aabonded/terms.py`)
 
 | Rule | What | Code |
 |---|---|---|
@@ -140,6 +140,20 @@ it, and it has exactly one bond to the rest of the molecule, so it sits at an en
 bead. Matching a reference bead with H where the target has a substituent was not adopted: it would widen matching for
 every molecule.
 
+### Batch 4: natural products and drugs (`runs/drug_haiku4-20261129`, Haiku 5.5, current code)
+Ten molecules (cytochalasin B, paeoniflorin, asiatic acid, turkesterone, nomilin, orlistat, nirmatrelvir,
+cabozantinib, ticagrelor, sofosbuvir; 34-37 heavy atoms, several all-sp3 fused ring systems, sofosbuvir with P).
+Harness: 8 `execution_checked`, 2 `preprocessed` (asiatic acid: eq2 fails; sofosbuvir: smoke bond b4 0.0236 nm off
+b0, limit 0.02). MD 3 x 20 ns, seeds 1-3, 2 threads, CPU: all 27 replicas of the 9 tested models stable, no LINCS
+warnings (asiatic acid not run, user decision). Cytochalasin B was run twice: the first attempt was blocked by the
+batch script (opls-ff-gen writes lower-case file names).
+
+Asiatic acid (pentacyclic triterpene, 12 beads, no rigid group): eq2 at 20 fs crashes within 100 steps with every
+seed, eq1 at 10 fs passes. Each bond's period is at least 200 fs (the per-bond cap), but the coupled bond and angle
+network of hub beads 3, 5 and 7 (4-6 stiff bonds each, angles with k up to 17,000 near 170 deg) has a normal mode of
+64 fs, at the velocity-Verlet limit for 20 fs (pi x dt = 63 fs). Turkesterone, also fused, passes with 98 fs.
+`runs/drug_haiku4-20261129/cg_modes.py` computes the modes from an itp and a gro. Not fixed (user decision).
+
 ## Other findings
 
 - The stage-4 ensemble is built once, in the research step (`research/ensemble_d5.npz`, keyed on SMILES, topology,
@@ -156,6 +170,9 @@ every molecule.
 - A bridge angle added by B2 adds stiffness on top of the bridge bonds, so its MD spread may be narrower than OPLS.
 - `runner.py` and `derive_bonded.py` time with `time.time()`; a WSL clock jump inflated two `commands.jsonl` entries.
 - A position term kept by J3 can still have a soft bridge triangle; only a fit at the singular end drops it.
-- The harness's own validation fails `em_converged_to_emtol` for every batch-3 model (Fmax 420-2100 after 2000 steps);
+- The harness's own validation fails `em_converged_to_emtol` for every batch-3 and batch-4 model (Fmax 420-2100 after 2000 steps);
   it does not set the status.
-- The research step is 69 % of a batch-3 harness run (218-332 s per molecule; typing 18 %, mapping 7 %).
+- The research step was 69 % of a batch-3 harness run (218-332 s per molecule); 98.8 % of it the ensemble, 82 % the OPLS
+  re-minimization. Since the 8 kcal/mol MMFF window (`runs/mmff_window-20261129`) it is 63-108 s for most batch-4
+  molecules, but 430-490 s for orlistat and ticagrelor, whose MMFF minima are mostly within the window.
+- The bond cap bounds each bond's period, not the coupled network's (asiatic acid, batch 4).

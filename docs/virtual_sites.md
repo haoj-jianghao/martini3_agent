@@ -2,7 +2,7 @@
 
 ## Decision
 
-Virtual sites are built only for rigid groups of **aromatic or all-sp2 rings** (`d5bonded.terms.rigid_groups`). Other
+Virtual sites are built only for rigid groups of **aromatic or all-sp2 rings** (`aabonded.terms.rigid_groups`). Other
 rings, including rigid saturated or partly saturated ring systems such as a steroid core, are represented by the
 ordinary bonded network that stage 4 fits (stiff bonds, angles and dihedrals), without virtual sites. User decision
 2026-11-28, on the evidence below.

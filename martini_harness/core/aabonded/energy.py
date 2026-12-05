@@ -408,7 +408,7 @@ class OplsObc2:
 
 
 class NumpyEnergy:
-    """Energy model for d5_ensemble: Angstrom and kcal/mol, coordinates in RDKit atom order."""
+    """Energy model for start minimization (obc2md.select_starts): Angstrom and kcal/mol, coordinates in RDKit atom order."""
 
     backend = "numpy"
 

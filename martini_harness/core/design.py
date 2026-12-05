@@ -347,7 +347,7 @@ def cmd_init(a):
            'analogue_queries': derive_queries(mol), 'analogue_annotations': {},
            'default_rejection_reason': 'not opened with design.py open (every opened reference has its own reason)',
            'mapping_candidates': [], 'chosen_candidate': None, 'selection_rationale': None, 'beads': [],
-           'virtual_sites': [], 'mass_policy': {'source': 'computed by stage 4 (d5bonded.terms.bead_masses); none authored'},
+           'virtual_sites': [], 'mass_policy': {'source': 'computed by stage 4 (aabonded.terms.bead_masses); none authored'},
            'hydrogen_excluded_parents': {'atom_ids': []}, 'unverified_statements': [], 'limitations': [],
            'manual_interventions': [], 'revisions': []}
     (md / 'decisions').mkdir(exist_ok=True)

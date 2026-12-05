@@ -8,8 +8,10 @@ Writes  decisions/bonded.json        terms, exclusions, dropped terms, ensemble 
         bonded/opls-ff-gen/          the engine's OPLS topology and its log (only when no topology was supplied)
 
 The OPLS-AA topology is the one supplied at `cgbuild.py input --aa-topology` (input/aa_topology.top), used as given;
-without one, the engine in opls_ff_gen_command is run (d5bonded/opls.py).
-No molecular dynamics is run. Every value is a reproducible calculation from the SMILES, the topology and the mapping.
+without one, the engine in opls_ff_gen_command is run (aabonded/opls.py).
+The atomistic ensemble is OPLS-AA + GBSA-OBC2 MD in implicit water, run by the pipeline in NumPy (core/obc2md.py:
+8 replicas from low-energy conformers, 500 ps in total). Every value is a reproducible calculation from the SMILES, the
+topology, the mapping and the seed.
 
 usage: derive_bonded.py MOLDIR --env ENVIRONMENT_JSON
 """
@@ -22,15 +24,15 @@ from pathlib import Path
 
 import numpy as np
 
-from .d5bonded import fit as F  # noqa: E402
-from .d5bonded.ensemble import D5Ensemble, d5_ensemble  # noqa: E402
-from .d5bonded.geometry import angles, dihedrals, distances  # noqa: E402
-from .d5bonded.energy import NumpyEnergy, build_model  # noqa: E402
-from .d5bonded.opls import POLAR_H_LJ, TopologyError, build_topology, load_supplied_topology  # noqa: E402
-from .d5bonded.terms import bead_masses, build_terms, read_sigma, rigid_groups  # noqa: E402
+from .aabonded import fit as F  # noqa: E402
+from .aabonded.geometry import angles, dihedrals, distances  # noqa: E402
+from .aabonded.energy import NumpyEnergy, build_model  # noqa: E402
+from .aabonded.opls import POLAR_H_LJ, TopologyError, build_topology, load_supplied_topology  # noqa: E402
+from .aabonded.terms import bead_masses, build_terms, read_sigma, rigid_groups  # noqa: E402
+from .obc2md import MDEnsemble, obc2_ensemble  # noqa: E402
 from rdkit import Chem, rdBase  # noqa: E402
 
-SOURCE = [{"path": "decisions/bonded.json", "locator": "ensemble record; D5 harmonic superposition + Boltzmann inversion"}]
+SOURCE = [{"path": "decisions/bonded.json", "locator": "ensemble record; OPLS/OBC2 MD + Boltzmann inversion"}]
 FLEX_K = 1000000
 FLEX_SOURCE = "references/original/small-molecules/models/itps/opt-poly/NAPH.itp, [constraints] k column"
 
@@ -56,7 +58,7 @@ def mapping_matrix(design, mol_h):
 
 
 def energy_model(t):
-    """The OPLS-AA + GBSA-OBC2 + polar-H LJ energy model of topology t (d5bonded/energy.py)."""
+    """The OPLS-AA + GBSA-OBC2 + polar-H LJ energy model of topology t (aabonded/energy.py)."""
     name = (f"{t.engine} OPLS-AA ({t.charge_model}) + GBSA-OBC2"
             f" + polar-H LJ sigma {POLAR_H_LJ[0]} nm eps {POLAR_H_LJ[1]} kJ/mol")
     return NumpyEnergy(build_model(t.top, polar_h_lj=POLAR_H_LJ), t.perm, name)
@@ -71,7 +73,17 @@ def get_topology(smiles, req, md, env):
     return build_topology(smiles, Path(md) / "bonded", env["opls_ff_gen_command"])
 
 
-ENSEMBLE_CACHE = "research/ensemble_d5.npz"
+ENSEMBLE_CACHE = "research/ensemble_md.npz"
+SAVED_FRAMES = 4000
+TEMPERATURE_TOL = 0.02     # mean kinetic temperature of the MD more than this fraction from the target: flag
+
+
+def md_settings(b):
+    """obc2_ensemble keyword arguments from environment.json "bonded"."""
+    return dict(n_replicas=int(b["n_replicas"]), prod_ps_total=float(b["prod_ps_total"]), save_ps=float(b["save_ps"]),
+                start_n_embed=int(b["start_n_embed"]), start_pool=int(b["start_pool"]),
+                dt_inner_ps=float(b["dt_inner_fs"]) / 1000, n_inner=int(b["n_inner"]), h_mass=float(b["h_mass_amu"]),
+                friction_per_ps=float(b["friction_per_ps"]))
 
 
 def _ensemble_key(smiles, req, env, T):
@@ -90,7 +102,7 @@ def derive_ensemble(smiles, req, md, env, T):
     """Topology (supplied or engine), energy model, ensemble; the attempt is recorded. The ensemble is built once
     per molecule folder and kept in ENSEMBLE_CACHE (float64, bit-identical on reuse), keyed by `_ensemble_key`: the
     research step builds it (sasa_check.research_ensemble), stage 4 and every repair reuse it (user decision
-    2026-11-28; it was 81 % of the run time when built each time)."""
+    2026-11-28)."""
     b = env["bonded"]
     try:
         t = get_topology(smiles, req, md, env)
@@ -99,26 +111,32 @@ def derive_ensemble(smiles, req, md, env, T):
         if cache.exists():
             z = np.load(cache, allow_pickle=False)
             if str(z["key"]) == key:
-                ens = D5Ensemble(xyz_nm=z["xyz_nm"], weights=z["weights"], atoms=json.loads(str(z["atoms"])),
-                                 minima=json.loads(str(z["minima"])), info=json.loads(str(z["info"])))
+                ens = MDEnsemble(xyz_nm=z["xyz_nm"], weights=z["weights"], atoms=json.loads(str(z["atoms"])),
+                                 info=json.loads(str(z["info"])))
                 return em, t, ens, [dict(engine=t.engine, source=t.source, result=f"used; ensemble reused from {ENSEMBLE_CACHE}")]
-        ens = d5_ensemble(smiles, n_conf=b["n_conformers"], temperature=T, n_samples=b["n_samples_per_minimum"],
-                          seed=env["random_seed"], energy_model=em, hess_e_window=b["hess_e_window_kcal_mol"],
-                          mmff_e_window=b.get("mmff_e_window_kcal_mol"))
+        ens = obc2_ensemble(smiles, em.model, em.perm, T, seed=env["random_seed"], **md_settings(b))
         cache.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(cache, key=key, xyz_nm=ens.xyz_nm, weights=ens.weights, atoms=json.dumps(ens.atoms),
-                            minima=json.dumps(ens.minima, default=_jsonable), info=json.dumps(ens.info, default=_jsonable))
-    except (TopologyError, RuntimeError, OSError, KeyError, ValueError, TypeError) as e:
+                            info=json.dumps(ens.info, default=_jsonable))
+    except (TopologyError, RuntimeError, OSError, KeyError, ValueError, TypeError, FloatingPointError) as e:
         src = ("supplied topology" if req.get("aa_topology") else "opls-ff-gen" if env.get("opls_ff_gen_command")
                else "stage 4")
         raise TopologyError(f"{src}: {type(e).__name__}: {str(e)[:300]}") from e
     return em, t, ens, [dict(engine=t.engine, source=t.source, result="used")]
 
 
+def saved_frames(w, seed, n=SAVED_FRAMES):
+    """Indices of the frames written to the npz files (and read by the SASA check): all of them when there are at most
+    n (the MD ensemble: equal weights), else n drawn by weight."""
+    if len(w) <= n:
+        return np.arange(len(w))
+    return np.random.default_rng(seed).choice(len(w), size=n, p=w / w.sum())
+
+
 def software_versions():
     import scipy
     return dict(python=sys.executable, rdkit=rdBase.rdkitVersion, numpy=np.__version__, scipy=scipy.__version__,
-                energy_model="d5bonded/energy.py (NumPy)")
+                energy_model="aabonded/energy.py (NumPy)", md_engine="obc2md.py (NumPy)")
 
 
 def stats(R, w, kind, beads):
@@ -192,7 +210,6 @@ def derive(md: Path, env_path: Path):
     if len(Chem.GetMolFrags(Chem.MolFromSmiles(smiles))) != 1:
         raise ValueError("derive_bonded: one connected molecule expected")
     mol_h = Chem.AddHs(Chem.MolFromSmiles(smiles))
-    b = env["bonded"]
     T = float(env["default_temperature_K"])
     t0 = time.time()
     em, top, ens, tried = derive_ensemble(smiles, req, md, env, T)
@@ -215,13 +232,11 @@ def derive(md: Path, env_path: Path):
         counters[t["section"]] = counters.get(t["section"], 0) + 1
         records.append(to_record(t, f"{prefix[t['section']]}{counters[t['section']]}", R, w))
 
-    rng = np.random.default_rng(env["random_seed"])
-    keep = rng.choice(len(w), size=min(4000, len(w)), p=w)
+    keep = saved_frames(w, env["random_seed"])
     (md / "bonded").mkdir(exist_ok=True)
     np.savez_compressed(md / "bonded/ensemble_beads.npz", bead_xyz_nm=R[keep].astype(np.float32))
     np.savez_compressed(md / "bonded/ensemble_atoms.npz", atom_xyz_nm=ens.xyz_nm[keep].astype(np.float32))
     q_max = float(np.abs(top.charges).max())
-    used = [m for m in ens.minima if m["used"]]
     flags = list(built["flags"])
     if q_max > 2.0:
         flags.append(dict(flag="large_atomic_charge", max_abs_charge_e=round(q_max, 3),
@@ -230,22 +245,28 @@ def derive(md: Path, env_path: Path):
     if odd:
         flags.append(dict(flag="supplied_topology_notes", notes=odd,
                           note="the supplied AA topology was used as given; see energy_model.topology_notes"))
-    if ens.info["n_collapsed"]:
-        flags.append(dict(flag="collapsed_minima_discarded", n_collapsed=ens.info["n_collapsed"], n_used_minima=len(used),
-                          note="minima where a sigma-0 hydrogen fell onto a charged atom were removed; conformer weights are less certain"))
-    if len(used) >= 0.9 * b["n_conformers"]:
-        flags.append(dict(flag="conformer_search_not_saturated", n_used_minima=len(used),
-                          note="nearly every conformer is a distinct minimum"))
+    st = ens.info["starts"]
+    if st["competing_isomer_states"]:
+        flags.append(dict(flag="competing_isomer_state", lowest_competing_kcal_mol=st["lowest_competing_kcal_mol"],
+                          states=st["competing_isomer_states"],
+                          note="another state of a slow isomer (amide, ester, C=N, C=C) lies within 2 kcal/mol of the "
+                               "lowest start; the ensemble holds only the lowest state"))
+    if abs(ens.info["temperature_mean_K"] / T - 1) > TEMPERATURE_TOL:
+        flags.append(dict(flag="md_temperature_off", temperature_mean_K=ens.info["temperature_mean_K"], target_K=T,
+                          note="mean kinetic temperature of the MD differs from the target by more than 2 %"))
     out = dict(
-        schema_version=1, molecule_id=req["molecule_id"], method="D5 harmonic superposition + Boltzmann inversion; no MD",
+        schema_version=1, molecule_id=req["molecule_id"],
+        method="OPLS-AA/GBSA-OBC2 MD (NumPy r-RESPA Langevin) + Boltzmann inversion",
         temperature_K=T,
-        ensemble={k: ens.info[k] for k in ("n_conf", "n_unique", "n_used", "n_e_window_skipped", "n_saddle_rejected",
-                                           "n_collapsed", "n_eff_minima", "top_weight", "rejected_frac", "achiral", "mirrored",
-                                           "n_samples_per_min")},
+        ensemble={k: ens.info[k] for k in ("engine", "n_replicas", "prod_ps_total", "ps_per_replica", "save_ps", "n_frames",
+                                           "achiral", "mirrored", "dt_inner_fs", "n_inner", "dt_outer_fs", "h_mass_amu",
+                                           "friction_per_ps", "constraints", "slow_dtype", "temperature_mean_K",
+                                           "temperature_per_replica_K", "starts")},
         energy_model=dict(name=em.name, engine=top.engine, charge_model=top.charge_model, topology_source=top.source,
                           topology_notes=top.notes or [], engines_tried=tried,
                           max_abs_atomic_charge_e=round(q_max, 3), topology=str(top.itp.relative_to(md)),
-                          conformer_search="ETKDGv3 + MMFF94, re-minimized under the energy model"),
+                          conformer_search="MD starts: ETKDGv3 + MMFF94 conformers, re-minimized under the energy "
+                                           "model, one state of every slow isomer (obc2md.select_starts)"),
         software=software_versions(),
         seed=env["random_seed"], wall_s=round(time.time() - t0, 1),
         rigid_groups=[[int(x) + 1 for x in g] for g in built["groups"]],
@@ -253,7 +274,7 @@ def derive(md: Path, env_path: Path):
         exclusions=[[int(i) + 1, int(j) + 1] for i, j in built["exclusions"]],
         virtual_site_parameters=site_params,
         masses=dict(bead_amu=[float(x) for x in masses], virtual_site_redistribution=mass_record,
-                    rule="virtual-site mass split equally over the real beads of its rigid group (d5bonded.terms.bead_masses)"),
+                    rule="virtual-site mass split equally over the real beads of its rigid group (aabonded.terms.bead_masses)"),
         close_pair_exclusions=[dict(c, beads=[int(x) + 1 for x in c["beads"]]) for c in built["close_pairs"]],
         nrexcl=1,
         dropped=[dict(d, beads=[int(x) + 1 for x in d["beads"]]) for d in built["dropped"]],
@@ -262,8 +283,8 @@ def derive(md: Path, env_path: Path):
     (md / "decisions").mkdir(exist_ok=True)
     (md / "decisions/bonded.json").write_text(json.dumps(out, indent=2) + "\n")
     print(f"bonded {req['molecule_id']}: {len(records)} terms, {len(out['exclusions'])} exclusions, "
-          f"{len(out['dropped'])} dropped, engine {top.engine}, {len(used)} minima, "
-          f"neff {ens.info['n_eff_minima']:.1f}, flags {[f['flag'] for f in flags]}")
+          f"{len(out['dropped'])} dropped, engine {top.engine}, {ens.info['n_replicas']} x {ens.info['ps_per_replica']} ps MD, "
+          f"T {ens.info['temperature_mean_K']} K, flags {[f['flag'] for f in flags]}")
 
 
 def main():
