@@ -517,8 +517,8 @@ def assemble(mol, projs, n_seeds=6, precedents=None, sasa=None, similarity=None,
     beads, then the band of the worst site: none or comfortable, tight, fails), computed by
     `vsites(partitions)` for every complete partition within the rules; the SASA band (pass,
     review, flag), computed by `sasa(partitions, sizes)` for the n_sasa best so far, a bead's size being that of
-    its exact precedents when they agree, else the one its heavy-atom weight implies; ring beads sharing atoms
-    before rings cut into unshared beads (user preference); fewer references; the
+    its exact precedents when they agree, else the one its heavy-atom weight implies; rings cut into unshared
+    beads before ring beads sharing atoms (user preference); fewer references; the
     closest analogue (mean similarity of the beads' sources, weighted by heavy atoms). SASA is a second criterion,
     never the only one."""
     hv = Heavy(mol)
@@ -580,13 +580,11 @@ def assemble(mol, projs, n_seeds=6, precedents=None, sasa=None, similarity=None,
     band_rank = {'pass': 0, 'review': 1, 'flag': 2}
     ring_atoms = {hv.ids[i] for ring in hv.mol.GetRingInfo().AtomRings() for i in ring}
 
-    def unshared_ring(c):
-        """1 when the molecule has a ring and no ring atom is shared between beads (user preference, 2026-11-21:
-        between equally exact partitions, the style with half-shared ring atoms comes first)."""
-        if not ring_atoms:
-            return 0
-        return 0 if any(i in ring_atoms and w < 0.999 for b in c['beads'] for i, w in b['members'].items()) else 1
-    cands.sort(key=lambda c: (*base(c), band_rank.get((c['sasa'] or {}).get('band'), 3), unshared_ring(c),
+    def shared_ring(c):
+        """1 when a ring atom is shared between beads (user preference, 2026-12-04, reversing 2026-11-21: between
+        equally exact partitions, rings cut into unshared beads come first)."""
+        return 1 if any(i in ring_atoms and w < 0.999 for b in c['beads'] for i, w in b['members'].items()) else 0
+    cands.sort(key=lambda c: (*base(c), band_rank.get((c['sasa'] or {}).get('band'), 3), shared_ring(c),
                               c['n_references'], -c['seed_similarity'], sum(c['uncovered'].values())))
     return cands
 

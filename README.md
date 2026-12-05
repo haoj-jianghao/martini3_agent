@@ -1,10 +1,10 @@
 # Martini harness (LangChain + LangGraph)
 
-Builds a Martini 3 coarse-grained GROMACS model of **one molecule** from its SMILES with a LLM agent through OpenRouter using LangGraph and LangChain. The LLM agent make chemical decisions on mapping and bead types. Every deterministic calculation and check is done with the harness. The harness is one self-contained package: it does not use the skill at run time and is not synced with it.
+Builds a Martini 3 coarse-grained GROMACS model of **one molecule** from its SMILES, with LLM agents on OpenRouter orchestrated by LangGraph and LangChain. The LLM agents make the chemical decisions on mapping and bead types. Every deterministic calculation and check is done by the harness. 
 
-The harness builds candidate mapping partitions by exact-cover search over beads from reference molecules (from martini bible, small molecule library,. etc), and ranks the mapping candidates. It then supplies the best 3 complete partitions to the mapping agent, then the LLM agent choose among the 3 mapping only. After mapping is decided, a LLM agent decide on the type of the bead by looking at the typing evidence per bead, bead sizes, precedents of a bead and their surrounds. 
+The harness builds candidate mapping partitions by exact-cover search over beads from reference molecules (from the Martini Bible, the Martini 3 small-molecule library, etc.) and ranks them. It supplies the three best complete partitions to the mapping agent, which chooses among these three only. Once the mapping is decided, a typing agent chooses each bead's type from the typing evidence for that bead: its size, its precedents and their surroundings.
 
-After mapping and typing is done, the bonded parameters are determined by inverse Boltzmann fitting of a MD trajectory to generate a simulation ready (using Gromacs) topology. A repair LLM agent only acts if a Gromacs test run fails 
+After mapping and typing are done, the bonded parameters are determined by Boltzmann inversion of an atomistic MD trajectory, which gives a simulation-ready GROMACS topology. A repair agent acts only if a GROMACS test run fails.
 
 ## Setup
 

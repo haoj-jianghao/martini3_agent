@@ -326,8 +326,9 @@ Dry run (no model calls) of all 26: a choice for every molecule, 25 with every b
   bead (atoms one bond outside: element, aromatic, double bond) and which type the partition's own source uses; the
   typing prompt orders the choice: same surroundings, then the partition's source, then the majority, and the
   rationale names the rejected types.
-- Ring style: between equally exact partitions, rings whose beads share atoms rank first (after the SASA band);
-  the mapping prompt says not to override for ring style alone.
+- Ring style: between equally exact partitions, rings cut into beads that share no atoms rank first (after the
+  SASA band; reversed 2026-12-04, before that shared-atom rings ranked first); the mapping prompt says not to
+  override for ring style alone.
 - GROMACS test: a failure is repeated with two more seeds before repair; a pass with any seed continues, flagged
   as marginal stability (CINA: the same model failed and passed by chance; the repair agent changed a good mapping).
 - Strain flag: minimisation ending above 100 x emtol is flagged. Finding after implementation: in Luna pass 1, 8 of

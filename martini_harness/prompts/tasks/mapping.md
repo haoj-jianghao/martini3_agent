@@ -8,8 +8,8 @@ the atomistic surface on the stage-4 ensemble (pass within 5%, review to 10%, fl
 complete and within the mapping rules, then every bead with an exact precedent, then how well the rigid ring
 group builds with virtual sites, then the SASA band, then the
 closest analogue. SASA is one criterion among several, not the deciding one. Between partitions that are
-equally exact, a ring whose beads share atoms (half-weight ring atoms) is preferred to a ring cut into unshared
-beads; do not override the pipeline's choice for ring style alone.
+equally exact, a ring cut into beads that share no atoms is preferred to a ring whose beads share atoms
+(half-weight ring atoms); do not override the pipeline's choice for ring style alone.
 
 The supplied partitions are distinct alternatives, not the three highest ranks. Partitions that differ from a
 better-ranked one by at most two bead edits (two beads merged or split, ring atoms paired differently) form one
