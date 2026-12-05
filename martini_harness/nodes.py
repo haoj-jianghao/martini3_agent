@@ -243,7 +243,8 @@ class Pipeline:
         att["mapping"] = att.get("mapping", 0) + 1
         fb = ("No candidate was chosen. Record candidates with design_candidate and choose one with design_choose "
               "before finishing. Current design:\n" + self.design("show"))
-        return {"attempts": att, "feedback": fb, **self._event(f"mapping gate: no choice (attempt {att['mapping']})")}
+        upd = {"attempts": att, "feedback": fb, **self._event(f"mapping gate: no choice (attempt {att['mapping']})")}
+        return upd if self._retries_left(att["mapping"]) else self._gate_blocked(upd, "mapping", fb)
 
     def typing_gate(self, s: MolState) -> dict:
         r = run_design(self.ctx, "check")
@@ -251,8 +252,19 @@ class Pipeline:
         if r.ok:
             return {"feedback": "", **self._event("typing gate: design complete")}
         att["typing"] = att.get("typing", 0) + 1
-        return {"attempts": att, "feedback": "design_check reports:\n" + r.text(),
-                **self._event(f"typing gate: incomplete (attempt {att['typing']})")}
+        fb = "design_check reports:\n" + r.text()
+        upd = {"attempts": att, "feedback": fb, **self._event(f"typing gate: incomplete (attempt {att['typing']})")}
+        return upd if self._retries_left(att["typing"]) else self._gate_blocked(upd, "typing", fb)
+
+    def _retries_left(self, failed: int) -> bool:
+        """Whether the graph sends the run back to the agent after a gate failed `failed` times (graph.py:
+        after_mapping, after_typing; replay has no agent to send it back to)."""
+        return self.mode == "llm" and failed <= self.cfg.limit("gate_retries")
+
+    def _gate_blocked(self, upd: dict, step: str, feedback: str) -> dict:
+        """A gate out of retries ends the run as blocked (the graph routes it to the report), with what it reported."""
+        return {**upd, "status": "blocked", "failure": f"{step} gate: no retries left. {feedback}"[:3000],
+                "events": upd["events"] + [f"{step} gate: no retries left (blocked)"]}
 
     def bonded_build(self, s: MolState) -> dict:
         r = self.stage("bonded")
@@ -355,8 +367,12 @@ class Pipeline:
     def typing(self, s: MolState) -> dict:
         des = _rjson(self.moldir / "decisions/design.json") or {}
         cand = next((c for c in des.get("mapping_candidates", []) if c["id"] == des.get("chosen_candidate")), None)
+        # only what typing records: bead names and atoms, and the virtual sites. The per-bead typing information is in
+        # the evidence below; the candidate's ranking details (source, exactness, size, SASA) stay in design.json
+        beads = cand and {"id": cand["id"], "beads": [{"name": b["name"], "members": b["members"]} for b in cand["beads"]],
+                          "virtual_sites": des.get("virtual_sites", [])}
         task = (f"Molecule {s['mol_id']} ({s['name']}), SMILES {s['smiles']}.\n\n# Atom table\n{self.design('atoms')}\n\n"
-                f"# Chosen candidate (record exactly these beads)\n{json.dumps(cand, indent=1)}\n\n"
+                f"# Chosen candidate (record exactly these beads)\n{json.dumps(beads)}\n\n"
                 f"# Evidence per bead (prepared by the pipeline: rung-1 precedents and the method records that apply)\n"
                 f"{self.design('evidence')}\n\n"
                 f"# Mapping step's summary\n{s.get('mapping_summary', '')}\n\n"

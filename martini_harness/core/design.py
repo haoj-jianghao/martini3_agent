@@ -811,6 +811,82 @@ def precedent_surroundings(p):
     return surroundings(m, {int(i): w for i, w in bead['members'].items()}) if m is not None else None
 
 
+KJ_PER_LOGP = 5.708        # 2.303 RT at 298.15 K: kJ/mol of octanol->water transfer per log unit of logP
+RUNG3_TABLE = {'R': 17, 'S': 18, 'T': 19}     # Souza SI Supplementary Tables 17-19, by bead size
+
+
+def isolated_fragment(mol, mem):
+    """The bead's heavy atoms as a molecule of their own, every bond leaving the bead closed with H (user decision
+    2026-12-05: H caps; methyl caps would add carbons of the neighbouring beads). Returns (molecule, None), or
+    (None, reason) when the bead has no such isolated fragment: it shares atoms with another bead (weights below
+    one), it holds part of an aromatic ring (a cut ring is other chemistry: methylamine for half an imidazole), or
+    it is charged (Crippen logP is for neutral molecules)."""
+    from rdkit.Chem import Crippen  # noqa: F401  (checked here so a missing module fails with the estimate)
+    if any(w < 0.999 for w in mem.values()):
+        return None, 'it shares atoms with another bead'
+    ids = {i - 1 for i in mem}
+    for ring in mol.GetRingInfo().AtomRings():
+        if ids & set(ring) and not set(ring) <= ids and any(mol.GetAtomWithIdx(k).GetIsAromatic() for k in ring):
+            return None, 'it holds part of an aromatic ring'
+    if any(mol.GetAtomWithIdx(i).GetFormalCharge() for i in ids) and \
+            sum(mol.GetAtomWithIdx(i).GetFormalCharge() for i in ids) != 0:
+        return None, 'it is charged'
+    rw, new = Chem.RWMol(), {}
+    for i in sorted(ids):
+        src = mol.GetAtomWithIdx(i)
+        at = Chem.Atom(src.GetAtomicNum())
+        at.SetFormalCharge(src.GetFormalCharge())
+        at.SetIsAromatic(src.GetIsAromatic())
+        new[i] = rw.AddAtom(at)                  # no explicit H: sanitizing fills every open valence with H
+    for b in mol.GetBonds():
+        i, j = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        if i in new and j in new:
+            rw.AddBond(new[i], new[j], b.GetBondType())
+            if b.GetIsAromatic():
+                rw.GetBondBetweenAtoms(new[i], new[j]).SetIsAromatic(True)
+    m = rw.GetMol()
+    try:
+        Chem.SanitizeMol(m)
+    except Exception as e:  # noqa: BLE001
+        return None, f'RDKit cannot make it a molecule ({type(e).__name__})'
+    return m, None
+
+
+def rung3_estimate(mol, mem, size, tables, n_types=3):
+    """Rung 3 computed: the isolated fragment (`isolated_fragment`), its Crippen logP, the octanol->water transfer
+    free energy that implies (KJ_PER_LOGP per log unit; positive = prefers octanol, as the tables' OCOW column), and
+    the `n_types` types of the bead's size whose OCOW value in Supplementary Table 17/18/19 is closest. Charged
+    types (Q, D) are not ranked; X types only for a fragment with a halogen. `d/a` rows are one row in the tables
+    for the d and a labels. Returns a dict, or {'none': reason}."""
+    from rdkit.Chem import Crippen
+    frag, why = isolated_fragment(mol, mem)
+    if frag is None:
+        return {'none': why}
+    logp = Crippen.MolLogP(frag)
+    dg = KJ_PER_LOGP * logp
+    t = tables[RUNG3_TABLE[size]]
+    halogen = any(a.GetSymbol() in ('F', 'Cl', 'Br', 'I') for a in frag.GetAtoms())
+    pre = {'R': '', 'S': 'S', 'T': 'T'}[size]
+    rows = [(k, v['OCOW']) for k, v in t['values'].items()
+            if isinstance(v.get('OCOW'), (int, float)) and k[0] in 'CNP' + ('X' if halogen else '')]
+    best = sorted(rows, key=lambda r: abs(r[1] - dg))[:n_types]
+    name = lambda k: ' or '.join(pre + k.replace('d/a', x) for x in 'da') if k.endswith('d/a') else pre + k   # noqa: E731
+    return {'smiles': Chem.MolToSmiles(frag), 'logp': round(logp, 2), 'dg_kj_mol': round(dg, 1), 'table': t['id'],
+            'closest': [{'type': name(k), 'table_row': k, 'OCOW': v, 'difference': round(v - dg, 1)} for k, v in best]}
+
+
+def rung3_text(est, size):
+    """`rung3_estimate` as evidence lines."""
+    if 'none' in est:
+        return (f"  rung 3 estimate: none, because {est['none']}; choose a {size}-size type by analogy (provisional) "
+                f"and say so")
+    rows = '; '.join(f"{c['type']} {c['OCOW']:+.1f} ({c['difference']:+.1f})" for c in est['closest'])
+    return (f"  rung 3 estimate (computed): isolated fragment {est['smiles']} (bonds out of the bead closed with H), "
+            f"Crippen logP {est['logp']:+.2f}, so octanol->water dG {est['dg_kj_mol']:+.1f} kJ/mol. Closest {size}-size "
+            f"types in {est['table']} (OCOW column, difference): {rows}. Choose among these, cite the table, and record "
+            f"the fragment's dG and the chosen row as values")
+
+
 def cmd_evidence(a):
     """Per bead (the chosen candidate's, or --atoms): rung-1 precedents and the method records that apply."""
     md = Path(a.moldir)
@@ -903,9 +979,11 @@ def cmd_evidence(a):
             for r in hits:
                 print(f"    {r['id']}: {r['statement']}\n      cite: {cite(r)}")
         else:
-            t = tables[17 if n >= 4 else 18 if n >= 3 else 19]
+            t = tables[RUNG3_TABLE[size]]
             print(f"  rung 2: no table group matches; rung 3 uses {t['id']} (design_open it for the values)\n"
                   f"      cite: {cite(t)}")
+            if not pre:   # rung 3 only: no rung-1 precedent and no rung-2 group; rungs 1 and 2 never see the estimate
+                print(rung3_text(rung3_estimate(mol, mem, size, tables), size))
     rules = [r for r in rows if r['kind'] == 'method_rule']
     print('\nRung-2 refinement rules (Souza SI C2), cite as sources=PATH:LOCATOR:')
     for r in rules:
@@ -978,13 +1056,26 @@ def cmd_choose(a):
     if pick and a.candidate != pick and len(a.rationale.strip()) < 40:
         die(f'{a.candidate} overrides the pipeline\'s choice {pick}: the rationale must say why {pick} is not used '
             f'(at least 40 characters)')
+    # Another partition makes the typed beads stale: a type recorded for one partition's B2 says nothing about
+    # another's, and no command removes a bead, so leftovers of a partition with more beads could never be cleared.
+    # The beads go with the old choice; every bead of the new partition is typed again (user decision 2026-12-05).
+    # The virtual sites are numbered by the old partition's beads, so they go too: a supplied partition brings the
+    # sites the pipeline's hinge search chose, one of the agent's own none. Choosing the same candidate again
+    # changes neither (a repair's `vsite` edits stay); a first choice keeps sites set before it.
+    prev = des['chosen_candidate']
+    switched = bool(prev) and a.candidate != prev
+    cleared = [b['name'] for b in des['beads']] if switched else []
+    cand = next(c for c in des['mapping_candidates'] if c['id'] == a.candidate)
+    if switched:
+        des['beads'] = []
+        des['virtual_sites'] = [dict(v) for v in cand.get('virtual_sites', [])]
+    elif not prev and 'virtual_sites' in cand:   # first choice of a supplied partition: the pipeline's sites
+        des['virtual_sites'] = [dict(v) for v in cand['virtual_sites']]
     des['chosen_candidate'] = a.candidate
     des['selection_rationale'] = a.rationale
-    cand = next(c for c in des['mapping_candidates'] if c['id'] == a.candidate)
-    if 'virtual_sites' in cand:   # a supplied partition carries the sites the pipeline's hinge search chose
-        des['virtual_sites'] = [dict(v) for v in cand['virtual_sites']]
     save(md, des, 'choose', vars(a))
-    print('ok')
+    print('ok' + (f"; the beads typed for the previous choice ({', '.join(cleared)}) were removed: type every bead of "
+                  f"{a.candidate} (design_evidence, then design_bead)" if cleared else ''))
 
 
 def cmd_bead(a):
@@ -1054,6 +1145,9 @@ def cmd_bead(a):
             if not (a.table and a.values and a.rung2_finding):
                 die('rung 3 needs table, values and rung2_finding (why no documented group fits)')
             res = {'rung_1': r1, 'rung_2': a.rung2_finding, 'rung_3': f'{a.table}: {a.values}'}
+            # the harness's own estimate, next to what the agent cited (rung3_estimate)
+            tabs = {k: next(r for r in C.method_evidence() if r['id'] == f'MEV:souza-si:T{k}') for k in RUNG3_TABLE.values()}
+            res['rung_3_estimate'] = rung3_estimate(mol, mem, P.size_of(sum(mem.values())), tabs)
         rec.update({'type': a.type, 'evidence_status': 'adapted', 'provisional_type': bool(a.provisional),
                     'typing_ladder': {'rung_used': a.rung, 'rung_results': res}, 'sources': srcs})
         index_paths = {x['source']['path']: k for k, x in ex.items()}

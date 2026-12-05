@@ -42,7 +42,7 @@ def chat_model(cfg: HarnessConfig, model_id: str) -> ChatOpenRouter:
     if not os.environ.get("OPENROUTER_API_KEY"):
         raise RuntimeError("OPENROUTER_API_KEY is not set (export it, or put it in customized_harness/.env)")
     return ChatOpenRouter(model=model_id, temperature=cfg.raw.get("temperature", 0.0),
-                          max_tokens=cfg.raw.get("max_tokens", 4096), max_retries=2,
+                          max_tokens=cfg.raw.get("max_tokens", 16384), max_retries=2,
                           # ChatOpenRouter's request_timeout is in milliseconds (SDK timeout_ms)
                           request_timeout=int(cfg.raw.get("request_timeout_s", 180) * 1000), rate_limiter=_limiter(cfg),
                           reasoning=({"effort": cfg.raw["reasoning_effort"]} if cfg.raw.get("reasoning_effort") else None),
