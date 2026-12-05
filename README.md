@@ -1,4 +1,4 @@
-# Martini harness (LangChain + LangGraph)
+# Martini harness
 
 Builds a Martini 3 coarse-grained GROMACS model of **one molecule** from its SMILES, with LLM agents on OpenRouter orchestrated by LangGraph and LangChain. The LLM agents make the chemical decisions on mapping and bead types. Every deterministic calculation and check is done by the harness. 
 
