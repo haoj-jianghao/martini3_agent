@@ -826,7 +826,8 @@ def isolated_fragment(mol, mem):
         return None, 'it shares atoms with another bead'
     ids = {i - 1 for i in mem}
     for ring in mol.GetRingInfo().AtomRings():
-        if ids & set(ring) and not set(ring) <= ids and any(mol.GetAtomWithIdx(k).GetIsAromatic() for k in ring):
+        # only the bead's own aromatic atoms count: a non-aromatic ring fused to a benzene (diazepam's 7-ring) is fine
+        if not set(ring) <= ids and any(mol.GetAtomWithIdx(k).GetIsAromatic() for k in ids & set(ring)):
             return None, 'it holds part of an aromatic ring'
     if any(mol.GetAtomWithIdx(i).GetFormalCharge() for i in ids) and \
             sum(mol.GetAtomWithIdx(i).GetFormalCharge() for i in ids) != 0:

@@ -68,7 +68,7 @@ All references are under `references/`. Runs read only these files and the prepa
 
 ## Octanol/water partition benchmark
 
-Martini 3 models were built for 40 small molecules with the harness, using GPT-6 Luna as the agent. All 40 builds passed the execution check without repairs, for a total model cost of $0.19.  Against experiment, the MAE is 0.65 log units over all 40 molecules (RMSE 0.86, R² 0.70). 6 out of 40 molecules are off by more than 1 log unit: diazepam, coumarin, camphor, cyclohexanone, diethyl phthalate, and 1-decanol. Calculated vs experimental logP for the 40 molecules 
+Martini 3 models were built for 40 small molecules with the harness, using GPT-6 Luna as the agent. All 40 builds passed the execution check without repairs, for a total model cost of $0.19.  Against experiment, the MAE is 0.60 log units over all 40 molecules (RMSE 0.76, R² 0.73). 5 out of 40 molecules are off by more than 1 log unit: coumarin, camphor, cyclohexanone, diethyl phthalate, and 1-decanol. Calculated vs experimental logP for the 40 molecules 
 
 <img src="./parity_readme.png" alt="logP parity plot, 40 molecules" width="500">
 
