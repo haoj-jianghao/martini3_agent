@@ -102,7 +102,6 @@ class BeadArgs(BaseModel):
     sources: Optional[list[str]] = Field(None, description="rungs 2 and 3: one or more 'PATH:LOCATOR' citations")
     provisional: bool = Field(False, description="mark the type provisional (chemistry with no direct precedent)")
     rung1_rejection: Optional[str] = Field(None, description="rungs 2 and 3: why an available rung-1 precedent was not used")
-    charge: float = Field(0.0, description="bead charge in e")
     size_exception: Optional[str] = Field(None, description="cited published model with the same atoms in a bead of this size")
     replace: bool = Field(False, description="redefine an existing bead of this name")
 
@@ -146,7 +145,7 @@ SPECS = [
     ("choose", ChooseArgs, "Choose one of the recorded candidates (P1-P3, supplied by the pipeline)."),
     ("hydrogens", HydrogensArgs, "Leave the hydrogens of some heavy atoms out of bead centres."),
     ("vsite", VsiteArgs, "Declare a virtual site and its construction."),
-    ("bead", BeadArgs, "Record one bead with its type, typing rung, sources and charge."),
+    ("bead", BeadArgs, "Record one bead with its type, typing rung and sources (the pipeline sets its charge from the atoms' formal charges)."),
     ("note", NoteArgs, "Record an unverified statement, a limitation or a manual intervention."),
     ("show", NoArgs, "Show the current design and what it still lacks."),
     ("check", NoArgs, "Check the design; reports what is missing, or that it is complete."),

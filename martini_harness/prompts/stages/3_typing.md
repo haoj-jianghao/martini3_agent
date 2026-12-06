@@ -1,6 +1,6 @@
-## 3. Assign types and charge
+## 3. Assign types
 
-Use the bead types in the configured core ITP. Use documented chemical/size/polarity/label precedents, including substituent effects. Verify every chosen name exists. Do not borrow a later extension silently. Assign net charge from intended chemical state and compatible documented models, not arbitrary sums of atomistic partial charges. Record a source-backed assignment for every bead.
+Use the bead types in the configured core ITP. Use documented chemical/size/polarity/label precedents, including substituent effects. Verify every chosen name exists. Do not borrow a later extension silently. The pipeline sets each bead's charge from the formal charges of its atoms (the SMILES gives the chemical state; a charged atom lies whole in one bead); a bead with a net charge takes a charged type (Q, or D). Record a source-backed assignment for every bead.
 
 Type each bead by this ladder with `design_bead`, which records the rung used and what each earlier rung found. The typing task message already lists, per bead, the rung-1 precedents and the Table 24/25 rows that match the bead's chemical group, with the `PATH:LOCATOR` to cite (`design_evidence` repeats this for any atoms). `design_match` reports exact bead matches from all indexes, grouped by type.
 

@@ -47,7 +47,7 @@ refused decision raises DesignError. `python -m martini_harness.core.design ...`
                       [--provisional] [--rung1-rejection TEXT] --rationale TEXT
   design.py bead      <moldir> --name B1 --atoms ... --rung 3 --type T --table TABLE --values V --rung2-finding TEXT
                       --source PATH:LOCATOR [--provisional] [--rung1-rejection TEXT] --rationale TEXT
-                      (all rungs: [--charge Q] [--size-exception TEXT] [--replace])
+                      (all rungs: [--size-exception TEXT] [--replace])
   design.py vsite     <moldir> --site N --construction virtual_sitesn_cog|virtual_sites3 --constructing 1,2,3
                       --source PATH:LOCATOR --evidence-class C
   design.py hydrogens <moldir> --excluded-parents 3,4 --reason TEXT
@@ -1079,6 +1079,22 @@ def cmd_choose(a):
                   f"{a.candidate} (design_evidence, then design_bead)" if cleared else ''))
 
 
+def bead_charge(mol, mem):
+    """A bead's charge: the formal charges of its atoms (user decision 2026-12-05: the harness sets it, the agent does
+    not). A charged atom must lie whole in one bead: Martini models carry no partial charges across beads."""
+    split = [i for i, w in mem.items() if mol.GetAtomWithIdx(i - 1).GetFormalCharge() and w < 0.999]
+    if split:
+        die(f"charged atom(s) {split} are shared with another bead; a charge lies on one bead, so the atom must lie "
+            f"whole (weight 1) in one bead")
+    return float(sum(mol.GetAtomWithIdx(i - 1).GetFormalCharge() for i in mem))
+
+
+def charged_type(t):
+    """Whether a core bead type is a charged one: Q1-Q5 or D, with or without the S/T size prefix."""
+    core = t[1:] if t and len(t) > 1 and t[0] in 'ST' and t[1] in 'QDCNPX' else (t or '')
+    return core[:1] in ('Q', 'D')
+
+
 def cmd_bead(a):
     md = Path(a.moldir)
     des = load(md)
@@ -1095,7 +1111,7 @@ def cmd_bead(a):
         die('the rationale must say, for this bead, why these atoms and this type')
     if any(b['rationale'].strip() == a.rationale.strip() for b in others):
         die('another bead of this molecule has the same rationale; write the reason for this bead')
-    rec = {'name': a.name, 'charge_e': a.charge, 'members': {str(i): w for i, w in mem.items()},
+    rec = {'name': a.name, 'charge_e': bead_charge(mol, mem), 'members': {str(i): w for i, w in mem.items()},
            'rationale': a.rationale, 'fragment_signature': sig}
     pre_txt = ', '.join(f"{p['reference_id']}:{p['bead']} {p['type']}" for p in pre[:12]) + (' ...' if len(pre) > 12 else '')
     ex = refs()
@@ -1155,6 +1171,9 @@ def cmd_bead(a):
         used += [index_paths[s['path']] for s in srcs if s['path'] in index_paths and index_paths[s['path']] in des['analogue_annotations']]
     else:
         die('rung must be 1, 2 or 3 (a rung-4 bead is unresolved: record it with `design_note` limitation=... and stop; the model is blocked)')
+    if rec['charge_e'] and not charged_type(rec['type']):
+        die(f"this bead holds charged atoms (net {rec['charge_e']:+g} e), so it needs a charged type (Q, or D), "
+            f"not {rec['type']}")
     if a.size_exception:
         rec['size_exception'] = a.size_exception
     for rid in used:
@@ -1290,7 +1309,7 @@ def build_parser():
     q.add_argument('--from', dest='source_bead'); q.add_argument('--type'); q.add_argument('--group'); q.add_argument('--rule')
     q.add_argument('--table'); q.add_argument('--values'); q.add_argument('--rung2-finding')
     q.add_argument('--source', dest='sources', action='append'); q.add_argument('--provisional', action='store_true')
-    q.add_argument('--rung1-rejection'); q.add_argument('--charge', type=float, default=0.0)
+    q.add_argument('--rung1-rejection')
     q.add_argument('--size-exception'); q.add_argument('--replace', action='store_true')
     q = p('vsite', cmd_vsite); q.add_argument('--site', type=int, required=True)
     q.add_argument('--construction', required=True, choices=['virtual_sitesn_cog', 'virtual_sites3'])

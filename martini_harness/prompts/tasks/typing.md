@@ -1,4 +1,4 @@
-# Your step: types and charge (stage 3)
+# Your step: types (stage 3)
 
 The chosen mapping is in the task message, with the evidence per bead prepared by the pipeline: its rung-1
 precedents and the table rows that match it (Souza SI Table 24/25; Alessandri 2022 Table 1 for its size), each with the `PATH:LOCATOR` to cite. Start from that
