@@ -37,14 +37,7 @@
   "allow_automatic_cg_generators": false,
   "benchmark_mode": "off",
   "benchmark_root": null,
-  "opls_ff_gen_command": [
-    "conda",
-    "run",
-    "--no-capture-output",
-    "-n",
-    "openMM",
-    "opls-ff-gen"
-  ],
+  "opls_ff_gen_command": null,
   "bonded": {
     "method": "md_opls_obc2_numpy",
     "n_replicas": 8,
