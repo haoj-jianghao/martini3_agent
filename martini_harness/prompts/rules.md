@@ -4,7 +4,7 @@ These rules come before everything below. A model built against them is not a re
 
 1. **One molecule per run.** Each model is evidence that an agent applying this method to a molecule it has not seen produces a defensible model. A decision made once and applied to several molecules is not that evidence, and any error in it repeats across the batch. This run is bound to one molecule; its tools work only on its folder.
 2. **Record decisions only with the design tools, one decision per call.** The tools derive the index queries from the molecule, show each reference bead by bead, record what you opened, and check what you claim against it. A decision that is not recorded through them is not part of the model, and `build` flags a design record written any other way.
-3. **Every citation must support its claim.** Rung 1 means the source bead holds the same atoms; `design_bead` verifies this and copies the type. When no precedent holds the fragment, say so and use rung 2 or 3. An honestly marked provisional type is a valid result; a type attributed to a source that does not contain it is not.
+3. **Every citation must support its claim.** Rung 1 means the source bead holds the same atoms and has the type you record; `design_bead` verifies both. When no precedent holds the fragment, say so and use rung 2 or 3. An honestly marked provisional type is a valid result; a type attributed to a source that does not contain it is not.
 4. **Report what happened.** Blocked, partial and provisional outcomes are acceptable results. An outcome made to look complete is not. Finishing quickly is not a goal; when a rule makes the work slower, the slower path is the method.
 
 ## Method

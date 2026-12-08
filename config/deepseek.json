@@ -1,0 +1,29 @@
+{
+  "martini_env": "environment.json",
+  "runs_root": "runs",
+  "models": {
+    "default": "deepseek/deepseek-v4.1-flash",
+    "fallbacks": [],
+    "mapping": null,
+    "typing": null,
+    "repair": null,
+    "report": null
+  },
+  "temperature": 0.0,
+  "max_tokens": 16384,
+  "request_timeout_s": 300,
+  "reasoning_effort": "low",
+  "model_retries": 4,
+  "requests_per_minute": 20,
+  "limits": {
+    "mapping_model_calls": 25,
+    "typing_model_calls": 30,
+    "repair_model_calls": 20,
+    "gate_retries": 2
+  },
+  "tool_output_chars": 6000,
+  "gmx_threads": 4,
+  "run_multi_seed": true,
+  "run_sasa": true,
+  "run_report_agent": true
+}

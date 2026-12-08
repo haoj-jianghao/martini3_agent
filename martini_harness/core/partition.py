@@ -591,7 +591,14 @@ def assemble(mol, projs, n_seeds=6, precedents=None, sasa=None, similarity=None,
     def base(c):
         return (not c['complete'], len(c['issues']), sum(not b['same_fragment'] for b in c['beads']),
                 *(c.get('vsites') or {}).get('rank', (0, 0)))
-    cands.sort(key=lambda c: (*base(c), c['n_references'], -c['seed_similarity']))
+    ring_atoms = {hv.ids[i] for ring in hv.mol.GetRingInfo().AtomRings() for i in ring}
+
+    def shared_ring(c):
+        """1 when a ring atom is shared between beads (user preference, 2026-12-04, reversing 2026-11-21: between
+        equally exact partitions, rings cut into unshared beads come first). Also in the sort that picks the n_sasa
+        partitions SASA is computed for, so that the unshared ones reach the SASA band and the final order."""
+        return 1 if any(i in ring_atoms and w < 0.999 for b in c['beads'] for i, w in b['members'].items()) else 0
+    cands.sort(key=lambda c: (*base(c), shared_ring(c), c['n_references'], -c['seed_similarity']))
     top = [c for c in cands if c['complete']][:n_sasa]
     if sasa and top:
         try:
@@ -602,12 +609,6 @@ def assemble(mol, projs, n_seeds=6, precedents=None, sasa=None, similarity=None,
             for c in top:
                 c['sasa'] = {'error': f'{type(e).__name__}: {str(e)[:200]}'}
     band_rank = {'pass': 0, 'review': 1, 'flag': 2}
-    ring_atoms = {hv.ids[i] for ring in hv.mol.GetRingInfo().AtomRings() for i in ring}
-
-    def shared_ring(c):
-        """1 when a ring atom is shared between beads (user preference, 2026-12-04, reversing 2026-11-21: between
-        equally exact partitions, rings cut into unshared beads come first)."""
-        return 1 if any(i in ring_atoms and w < 0.999 for b in c['beads'] for i, w in b['members'].items()) else 0
     cands.sort(key=lambda c: (*base(c), band_rank.get((c['sasa'] or {}).get('band'), 3), shared_ring(c),
                               c['n_references'], -c['seed_similarity'], sum(c['uncovered'].values())))
     return cands

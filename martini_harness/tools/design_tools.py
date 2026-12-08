@@ -93,7 +93,7 @@ class BeadArgs(BaseModel):
     rung: Literal[1, 2, 3] = Field(description="typing-ladder rung used")
     rationale: str = Field(description="for this bead: why these atoms and this type (unique per bead, at least 25 characters)")
     source_bead: Optional[str] = Field(None, description="rung 1 only: REF_ID:BEAD of an opened reference bead with the same fragment")
-    type: Optional[str] = Field(None, description="rungs 2 and 3: bead type from the core force field (rung 1 copies it)")
+    type: Optional[str] = Field(None, description="bead type from the core force field; at rung 1 it must be the type of the cited source_bead")
     group: Optional[str] = Field(None, description="rung 2: documented chemical group (Souza SI Table 24/25)")
     rule: Optional[str] = Field(None, description="rung 2: SI C2 proximity rule applied")
     table: Optional[str] = Field(None, description="rung 3: partitioning table used")

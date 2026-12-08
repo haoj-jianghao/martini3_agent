@@ -20,8 +20,8 @@ and checks that the record says only what the evidence supports:
   pipeline supplies none, the mapping agent records its own with `candidate`;
 - `evidence` gives, per bead of the chosen candidate, its rung-1 precedents and the method records (Souza SI
   Table 24/25 rows, Tables 17-19) that apply to it: the harness puts this into the typing task;
-- `bead --rung 1 --from REF:BEAD` copies the type from that source bead after verifying that it holds the
-  same atoms in the same bonding context; rung 2/3 record the named group, rule or table, and the rung-1
+- `bead --rung 1 --from REF:BEAD --type T` records type T after verifying that the source bead holds the
+  same atoms in the same bonding context and has type T (a type that differs from the cited source is refused); rung 2/3 record the named group, rule or table, and the rung-1
   precedents the agent decided not to use, with the reason.
 Every command is appended to decisions/design_log.jsonl with the hash of the design it leaves, so
 `cgbuild.py build` can tell whether design.json was written by this tool.
@@ -909,12 +909,13 @@ def cmd_evidence(a):
     def source_type(name, pre):
         rid, _, bead = (bead_source.get(name) or '').rpartition(':')
         return next((p['type'] for p in pre if p['reference_id'] == rid and p['bead'] == bead), None)
-    by_sig = {}                     # fragment signature -> (bead, its source's type): identical fragments, one type
+    by_sig = {}     # (fragment signature, surroundings) -> (bead, its source's type): equivalent beads take one type
     for nm, mm in beads:
         sg = signature(mol, mm)
         st = source_type(nm, precedents(sg))
-        if st and sg not in by_sig:
-            by_sig[sg] = (nm, st)
+        key = (sg, tuple(surroundings(mol, mm)))
+        if st and key not in by_sig:
+            by_sig[key] = (nm, st)
     for name, mem in beads:
         sig = signature(mol, mem)
         n = sum(mem.values())
@@ -948,28 +949,37 @@ def cmd_evidence(a):
                     first = (match or lst)[:4]
                     print(f"    {t:<6} {len(lst):>3}  surroundings match {len(match)} of {known} known  e.g. " +
                           ', '.join(f"{p['reference_id']}:{p['bead']}" for p in first))
-                sibling = by_sig.get(sig) if not src_type else None
+                sibling = by_sig.get((sig, tuple(env))) if not src_type else None
                 if src_type:
                     print(f"    The partition took this bead from {src}, whose type is {src_type}.")
                 elif sibling and sibling[0] != name:
                     src_type = sibling[1]
                     print(f"    The partition took this bead from {src or 'no indexed bead'}, which holds a different fragment; "
-                          f"bead {sibling[0]} holds the same fragment and its source's type is {src_type} "
-                          f"(identical fragments in one molecule take one type).")
+                          f"bead {sibling[0]} holds the same fragment with the same surroundings and its source's type is "
+                          f"{src_type} (beads with the same fragment and the same surroundings in one molecule take one type).")
+                elif src:
+                    print(f"    The partition took this bead from {src}, which holds a different fragment; no other bead of this "
+                          f"molecule holds this fragment with the same surroundings, so no source breaks a tie.")
                 else:
-                    print(f"    The partition took this bead from {src or 'no indexed bead'}, which is not among these precedents.")
+                    print("    The partition took this bead from no indexed bead, so no source breaks a tie.")
                 # majority among the precedents with the same surroundings; all precedents when none has them
                 matched = any(m for m, _ in stats.values())
                 count = {t: (m if matched else n) for t, (m, n) in stats.items()}
                 top = max(count.values())
                 most = [t for t in stats if count[t] == top]
-                order = src_type if src_type in most else most[0]
-                why = (('the most precedents with the same surroundings' if matched
-                        else 'no precedent has the same surroundings: the most precedents')
-                       + (', and the partition\'s source breaks the tie' if len(most) > 1 and order == src_type else ''))
-                print(f"    In the instruction's order (the most precedents with the same surroundings, then the partition's "
-                      f"source as tie-break), that gives {order} ({why}). The choice and its reason are yours; name the "
-                      f"types not used.")
+                basis = ('the most precedents with the same surroundings' if matched
+                         else 'no precedent has the same surroundings: the most precedents')
+                if len(most) > 1 and src_type not in most:      # a tie that the order does not break (2026-12-07)
+                    print(f"    In the instruction's order (the most precedents with the same surroundings, then the "
+                          f"partition's source as tie-break), {' and '.join(most)} tie ({basis}) and no source breaks the "
+                          f"tie: choose between them with the Table 24/25 or Alessandri Table 1 row below and the "
+                          f"surroundings, and name the types not used.")
+                else:
+                    order = src_type if src_type in most else most[0]
+                    why = basis + (', and the partition\'s source breaks the tie' if len(most) > 1 else '')
+                    print(f"    In the instruction's order (the most precedents with the same surroundings, then the partition's "
+                          f"source as tie-break), that gives {order} ({why}). The choice and its reason are yours; name the "
+                          f"types not used.")
         else:
             print(f'  rung 1: no indexed bead holds this fragment ({n_signed()} checked)')
         hits = [r for r in rows if r['kind'] == 'table_row' and applies(r, mol, mem)]
@@ -1134,8 +1144,11 @@ def cmd_bead(a):
         if sb['signature'] != sig:
             die(f'not the same fragment: target {sig} vs {rid}:{bname} {sb["signature"]}. Rung 1 needs the same heavy atoms '
                 f'in the same bonding context. Precedents that do match: {pre_txt or "none"}; otherwise use rung 2.')
-        if a.type and a.type != sb['type']:
-            die(f'rung 1 copies the source type {sb["type"]}; type={a.type} contradicts it (leave type out at rung 1)')
+        if not a.type:
+            die(f'rung 1 needs type=, the type you chose; it must be the type of the cited source bead ({rid}:{bname} is {sb["type"]})')
+        if a.type != sb['type']:
+            die(f'type={a.type} is not the type of the cited source bead {rid}:{bname} ({sb["type"]}). Cite a precedent of '
+                f'type {a.type} (precedents of this fragment: {pre_txt}), or record the type of the source you cite')
         rec.update({'type': sb['type'], 'evidence_status': 'transferred', 'provisional_type': False,
                     'typing_ladder': {'rung_used': 1, 'rung_results': {
                         'rung_1': f'same fragment {sig} as {rid} bead {bname} ({sb["type"]}); verified by design.py '
@@ -1266,16 +1279,38 @@ def cmd_show(a):
         print('  TODO:', x)
 
 
+def type_warnings(des, mol):
+    """Typed beads with the same fragment and the same surroundings (one bond out) but different types: a warning,
+    not a problem (user decision 2026-12-07). Such beads normally take one type; atoms further out can justify
+    another, which the agent then records with `design_note`."""
+    groups = {}
+    for b in des['beads']:
+        if not b.get('type'):
+            continue
+        mem = {int(i): w for i, w in b['members'].items()}
+        key = (b.get('fragment_signature') or signature(mol, mem), tuple(surroundings(mol, mem)))
+        groups.setdefault(key, []).append(b)
+    out = []
+    for (sig, env), bs in groups.items():
+        if len({b['type'] for b in bs}) > 1:
+            out.append(f"beads {', '.join(b['name'] + ' ' + b['type'] for b in bs)} hold the same fragment {sig} with the "
+                       f"same surroundings ({', '.join(env) or 'none'}) but have different types: give them one type, or "
+                       f"record with `design_note` (limitation) what further out justifies the difference")
+    return out
+
+
 def cmd_check(a):
     md = Path(a.moldir)
     des = load(md)
     mol = target(md)
     p = problems(md, des, mol)
+    w = type_warnings(des, mol)
     run_search(md)
     save(md, des, 'check', vars(a))
+    warn = ''.join('\n  warning: ' + x for x in w)
     if p:
-        raise DesignError('design incomplete:\n' + '\n'.join('  - ' + x for x in p), code=1)
-    print(f"design complete: {len(des['beads'])} beads; analogue_search.json refreshed. Next: cgbuild.py bonded {md}")
+        raise DesignError('design incomplete:\n' + '\n'.join('  - ' + x for x in p) + warn, code=1)
+    print(f"design complete: {len(des['beads'])} beads; analogue_search.json refreshed. Next: cgbuild.py bonded {md}" + warn)
 
 
 def build_parser():
