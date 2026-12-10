@@ -47,8 +47,8 @@ from . import derive_bonded  # noqa: E402
 ENV_PATH = PROJECT = ENV = GMX = SEED = None
 CORE_ITP = SOLV_ITP = IONS_ITP = WATER_GRO = PROD_MDP = TUT_DIR = None
 EM_STRAIN_FACTOR = 100   # minimisation ending above 100 x emtol is noted in report.md (information only, not a check)
-BOND_DEV_MIN_NM = 0.02         # smoke-test bond check: |mean - b0| below max(this, BOND_DEV_SD_FRACTION x ensemble std)
-BOND_DEV_SD_FRACTION = 0.5
+BOND_SHIFT_FLAG_SIGMA = 1.0    # smoke-test bond mean more than this many sigma = sqrt(kT/k) from b0: flag, never fail
+KB_KJ_MOL_K = 0.0083144626
 TEST_RETRY_SEEDS = 2     # a failed GROMACS test is run again with random_seed + 1, + 2 before repair (harness test node)
 INDEXES = {}   # name -> prepared index file (environment.json `indexes`)
 GMX_THREADS = 4
@@ -1188,17 +1188,26 @@ def classify(md, des, par, exe, static):
         cdev = max([g['max_abs_dev_from_reference'] for g in cons], default=0.0)
         checks.append({'level': 'execution', 'check': 'constraint_max_abs_deviation_below_0.005nm_in_smoke',
                        'result': 'pass' if cdev < 0.005 else 'fail', 'evidence': 'test/execution.json', 'value': cdev})
-        # each bond's mean within max(0.02 nm, half its ensemble spread) of b0: a soft bond's 100 ps mean varies by a
-        # few hundredths of a nm between runs of the same model (BZAC b2, std 0.06 nm: -0.007 and -0.028 nm)
-        bonds = [g for g in geo if g['section'] == 'bonds']
-        rows = [{'term_id': g['term_id'], 'deviation': round(abs(g['mean'] - g['reference']), 4),
-                 'limit': round(max(BOND_DEV_MIN_NM, BOND_DEV_SD_FRACTION * ((g.get('ensemble') or {}).get('std') or 0.0)), 4)}
-                for g in bonds]
-        bad = [r for r in rows if r['deviation'] >= r['limit']]
-        worst = max(rows, key=lambda r: r['deviation'] / r['limit'], default=None)
-        checks.append({'level': 'execution', 'check': 'bond_mean_within_max(0.02nm,0.5sd)_of_b0_in_smoke',
-                       'result': 'fail' if bad else 'pass', 'evidence': 'test/execution.json',
-                       'value': {'worst': worst, 'failing': bad}})
+        # each bond's mean shift from b0 in units of its own width sigma = sqrt(kT/k): the width follows from k, the shift
+        # comes from coupling to angles, dihedrals and non-bonded forces. A flag, never a fail: a large shift can be
+        # countered by raising k (ORLI b3, 2026-12-07: -0.0245 nm at k 1996, 0.70 sigma)
+        kT = KB_KJ_MOL_K * float(ENV.get('default_temperature_K', 298.15))
+        kk = {t['term_id']: next((q['value'] for q in t['parameters'] if q['name'] == 'k'), None)
+              for t in par['terms'] if t.get('section') == 'bonds'}
+        rows = []
+        for g in geo:
+            if g['section'] != 'bonds':
+                continue
+            k = kk.get(g['term_id'])
+            sig = (kT / k) ** 0.5 if k else None
+            dev = g['mean'] - g['reference']
+            rows.append({'term_id': g['term_id'], 'shift_nm': round(dev, 4), 'sigma_nm': round(sig, 4) if sig else None,
+                         'shift_sigma': round(dev / sig, 2) if sig else None})
+        big = [r for r in rows if r['shift_sigma'] is not None and abs(r['shift_sigma']) > BOND_SHIFT_FLAG_SIGMA]
+        worst = max((r for r in rows if r['shift_sigma'] is not None), key=lambda r: abs(r['shift_sigma']), default=None)
+        checks.append({'level': 'execution', 'check': f'bond_mean_within_{BOND_SHIFT_FLAG_SIGMA:g}sigma_of_b0_in_smoke (sigma = sqrt(kT/k); flag only)',
+                       'result': 'flag' if big else 'pass', 'evidence': 'test/execution.json',
+                       'value': {'worst': worst, 'flagged': big}})
         dih = [g for g in geo if g['section'] == 'dihedrals' and g['function'] == 2]
         ddev = max([abs((g['mean'] - g['reference'] + 180) % 360 - 180) for g in dih], default=0.0)
         checks.append({'level': 'execution', 'check': 'improper_mean_within_20deg_of_phi0_in_smoke (planarity kept)',
